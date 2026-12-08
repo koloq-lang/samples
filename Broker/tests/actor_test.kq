@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+program actor_test
+
+import test
+import broker
+
+fn test_broker_coordinator_client_lifecycle() {
+    var coord = spawn<broker.BrokerCoordinator>()
+    var ok1 : bool = await coord.register_client("client-1")
+    test.assert_true(ok1)
+
+    var ok2 : bool = await coord.register_client("client-1")
+    test.assert_false(ok2)
+
+    var ok3 : bool = await coord.register_client("client-2")
+    test.assert_true(ok3)
+
+    var st : broker.BrokerStats = await coord.get_stats()
+    test.assert_eq(st.active_clients, 2)
+
+    var unsub : int32 = await coord.unregister_client("client-1")
+    test.assert_eq(unsub, 0)
+
+    var st2 : broker.BrokerStats = await coord.get_stats()
+    test.assert_eq(st2.active_clients, 1)
+}
+
+fn test_broker_coordinator_pub_sub() {
+    var coord = spawn<broker.BrokerCoordinator>()
+    var r1 : bool = await coord.register_client("c1")
+    var r2 : bool = await coord.register_client("c2")
+    var r3 : bool = await coord.register_client("c3")
+    test.assert_true(r1 and r2 and r3)
+
+    var s1 : bool = await coord.subscribe("sensors/+/temp", "c1")
+    var s2 : bool = await coord.subscribe("sensors/#", "c2")
+    var s3 : bool = await coord.subscribe("alerts/#", "c3")
+    test.assert_true(s1 and s2 and s3)
+
+    var st : broker.BrokerStats = await coord.get_stats()
+    test.assert_eq(st.total_subscriptions, 3)
+
+    var f1 : broker.Frame = broker.Frame.publish_frame(1, "sensors/room1/temp", [cast<uint8>(65)], 0)
+    var targets1 : array<string, 0> = await coord.publish(mov f1)
+    test.assert_eq(targets1.len(), 2)
+
+    var f2 : broker.Frame = broker.Frame.publish_frame(2, "alerts/fire", [cast<uint8>(66)], 0)
+    var targets2 : array<string, 0> = await coord.publish(mov f2)
+    test.assert_eq(targets2.len(), 1)
+    test.assert_eq(targets2[0], "c3")
+
+    var st2 : broker.BrokerStats = await coord.get_stats()
+    test.assert_eq(st2.total_published, cast<uint64>(2))
+    test.assert_eq(st2.total_delivered, cast<uint64>(3))
+}
+
+fn test_broker_coordinator_queue() {
+    var coord = spawn<broker.BrokerCoordinator>()
+    var r1 : bool = await coord.register_client("w1")
+    var r2 : bool = await coord.register_client("w2")
+    test.assert_true(r1 and r2)
+
+    var s1 : bool = await coord.subscribe("queue://tasks", "w1")
+    var s2 : bool = await coord.subscribe("queue://tasks", "w2")
+    test.assert_true(s1 and s2)
+
+    var job1 : broker.Frame = broker.Frame.publish_frame(10, "queue://tasks", [cast<uint8>(67)], 0)
+    var assigned : array<string, 0> = await coord.publish(mov job1)
+    test.assert_eq(assigned.len(), 1)
+    test.assert_eq(assigned[0], "w1")
+
+    var polled : broker.Frame = await coord.poll_queue("queue://tasks", "w1", 1000)
+    test.assert_eq(polled.sequence_id, cast<uint64>(10))
+    test.assert_eq(polled.topic, "queue://tasks")
+
+    var acked : bool = await coord.ack_queue("queue://tasks", 10)
+    test.assert_true(acked)
+
+    var polled_empty : broker.Frame = await coord.poll_queue("queue://tasks", "w1", 1000)
+    test.assert_eq(polled_empty.sequence_id, cast<uint64>(0))
+}
+
+fn test_partition_and_worker_actors() {
+    var part = spawn<broker.TopicPartitionActor>()
+    part.set_topic("orders/us")
+    var f : broker.Frame = broker.Frame.publish_frame(1, "orders/us", [cast<uint8>(68)], 0)
+    var c1 : uint64 = await part.process_message(clone f)
+    test.assert_eq(c1, cast<uint64>(1))
+    var c2 : uint64 = await part.process_message(mov f)
+    test.assert_eq(c2, cast<uint64>(2))
+    var count : uint64 = await part.count()
+    test.assert_eq(count, cast<uint64>(2))
+
+    var worker = spawn<broker.QueueWorker>()
+    worker.set_queue("queue://orders")
+    var p1 : uint64 = await worker.mark_processed()
+    test.assert_eq(p1, cast<uint64>(1))
+    var p_total : uint64 = await worker.get_processed()
+    test.assert_eq(p_total, cast<uint64>(1))
+}
+
+fn test_signal_coordinator() {
+    var sig = spawn<broker.SignalCoordinator>()
+    var t1 : bool = await sig.should_terminate()
+    test.assert_false(t1)
+    sig.request_stop()
+    var t2 : bool = await sig.should_terminate()
+    test.assert_true(t2)
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("broker_coordinator_client_lifecycle", test_broker_coordinator_client_lifecycle)
+    runner.add("broker_coordinator_pub_sub", test_broker_coordinator_pub_sub)
+    runner.add("broker_coordinator_queue", test_broker_coordinator_queue)
+    runner.add("partition_and_worker_actors", test_partition_and_worker_actors)
+    runner.add("signal_coordinator", test_signal_coordinator)
+    return runner.run_and_report()
+}

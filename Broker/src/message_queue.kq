@@ -1,0 +1,171 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Broker - FIFO Message Queue & Competing Consumer Dispatch
+// ===========================================================================
+
+module broker
+
+import time
+
+export const QUEUE_STATE_READY : int32 = 0
+export const QUEUE_STATE_INFLIGHT : int32 = 1
+export const QUEUE_STATE_ACKED : int32 = 2
+
+export class QueueEntry {
+    var sequence_id : uint64
+    var frame : Frame
+    var state : int32
+    var consumer_id : string
+    var dispatch_time_ms : int64
+
+    fn init(seq : uint64, frame : Frame) var {
+        self.sequence_id = seq
+        self.frame = frame
+        self.state = QUEUE_STATE_READY
+        self.consumer_id = ""
+        self.dispatch_time_ms = 0
+    }
+}
+
+export class MessageQueue {
+    var name : string
+    var entries : array<QueueEntry, 0>
+    var consumers : array<string, 0>
+    var consumer_cursor : int32
+    var ack_timeout_ms : int64
+
+    fn init(name : string, ack_timeout_ms : int64 = 5000) var {
+        self.name = name
+        self.entries = []
+        self.consumers = []
+        self.consumer_cursor = 0
+        self.ack_timeout_ms = ack_timeout_ms
+    }
+
+    fn add_consumer(cid : string) var -> bool {
+        var i : int32 = 0
+        while i < self.consumers.len() {
+            if self.consumers[i] == cid {
+                return false
+            }
+            i = i + 1
+        }
+        self.consumers.append(cid)
+        return true
+    }
+
+    fn remove_consumer(cid : string) var -> bool {
+        var new_c : array<string, 0> = []
+        var removed : bool = false
+        var i : int32 = 0
+        while i < self.consumers.len() {
+            if self.consumers[i] == cid {
+                removed = true
+            } else {
+                new_c.append(self.consumers[i])
+            }
+            i = i + 1
+        }
+        self.consumers = new_c
+        if self.consumer_cursor >= self.consumers.len() {
+            self.consumer_cursor = 0
+        }
+        return removed
+    }
+
+    fn next_consumer() var -> string {
+        if self.consumers.len() == 0 {
+            return ""
+        }
+        var c : string = self.consumers[self.consumer_cursor]
+        self.consumer_cursor = (self.consumer_cursor + 1) % self.consumers.len()
+        return c
+    }
+
+    fn enqueue(frame : Frame) var -> uint64 {
+        var entry : QueueEntry = QueueEntry(frame.sequence_id, frame)
+        self.entries.append(entry)
+        return frame.sequence_id
+    }
+
+    fn poll(consumer_id : string, now_ms : int64) var -> Frame {
+        var i : int32 = 0
+        while i < self.entries.len() {
+            var entry : QueueEntry = self.entries[i]
+            if entry.state == QUEUE_STATE_READY {
+                entry.state = QUEUE_STATE_INFLIGHT
+                entry.consumer_id = consumer_id
+                entry.dispatch_time_ms = now_ms
+                return entry.frame
+            }
+            i = i + 1
+        }
+        return Frame()
+    }
+
+    fn acknowledge(seq : uint64) var -> bool {
+        var new_entries : array<QueueEntry, 0> = []
+        var found : bool = false
+        var i : int32 = 0
+        while i < self.entries.len() {
+            var entry : QueueEntry = self.entries[i]
+            if entry.sequence_id == seq {
+                found = true
+                // Discard acknowledged entry
+            } else {
+                new_entries.append(entry)
+            }
+            i = i + 1
+        }
+        self.entries = new_entries
+        return found
+    }
+
+    fn check_timeouts(now_ms : int64) var -> int32 {
+        var requeued : int32 = 0
+        var i : int32 = 0
+        while i < self.entries.len() {
+            var entry : QueueEntry = self.entries[i]
+            if entry.state == QUEUE_STATE_INFLIGHT {
+                var elapsed : int64 = now_ms - entry.dispatch_time_ms
+                if elapsed > self.ack_timeout_ms {
+                    entry.state = QUEUE_STATE_READY
+                    entry.consumer_id = ""
+                    entry.dispatch_time_ms = 0
+                    requeued = requeued + 1
+                }
+            }
+            i = i + 1
+        }
+        return requeued
+    }
+
+    fn pending_count() -> int32 {
+        var count : int32 = 0
+        var i : int32 = 0
+        while i < self.entries.len() {
+            if self.entries[i].state == QUEUE_STATE_READY {
+                count = count + 1
+            }
+            i = i + 1
+        }
+        return count
+    }
+
+    fn inflight_count() -> int32 {
+        var count : int32 = 0
+        var i : int32 = 0
+        while i < self.entries.len() {
+            if self.entries[i].state == QUEUE_STATE_INFLIGHT {
+                count = count + 1
+            }
+            i = i + 1
+        }
+        return count
+    }
+
+    fn total_count() -> int32 {
+        return self.entries.len()
+    }
+}

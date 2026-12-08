@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Vault - Domain Model & Business Types
+// ===========================================================================
+
+module vault
+
+import uuid
+import encoding.json
+
+export class SecretPayload {
+    var username    : string
+    var password    : string
+    var url         : string
+    var notes       : string
+    var card_number : string
+    var card_exp    : string
+    var card_cvv    : string
+    var api_key     : string
+
+    fn init(username : string, password : string, url : string, notes : string) {
+        self.username = username
+        self.password = password
+        self.url = url
+        self.notes = notes
+        self.card_number = ""
+        self.card_exp = ""
+        self.card_cvv = ""
+        self.api_key = ""
+    }
+
+    fn to_json() -> string {
+        var root : encoding.json.JsonValue = encoding.json.json_object()
+        root.set("username", encoding.json.json_string(self.username))
+        root.set("password", encoding.json.json_string(self.password))
+        root.set("url", encoding.json.json_string(self.url))
+        root.set("notes", encoding.json.json_string(self.notes))
+        root.set("card_number", encoding.json.json_string(self.card_number))
+        root.set("card_exp", encoding.json.json_string(self.card_exp))
+        root.set("card_cvv", encoding.json.json_string(self.card_cvv))
+        root.set("api_key", encoding.json.json_string(self.api_key))
+        return encoding.json.stringify(root)
+    }
+
+    static fn from_json(raw_json : string) -> SecretPayload {
+        var p : SecretPayload = SecretPayload("", "", "", "")
+        try {
+            var doc : encoding.json.JsonValue = encoding.json.parse(raw_json)
+            if doc.is_object() {
+                if doc.has("username") and doc.get("username").is_string() {
+                    p.username = doc.get("username").as_string()
+                }
+                if doc.has("password") and doc.get("password").is_string() {
+                    p.password = doc.get("password").as_string()
+                }
+                if doc.has("url") and doc.get("url").is_string() {
+                    p.url = doc.get("url").as_string()
+                }
+                if doc.has("notes") and doc.get("notes").is_string() {
+                    p.notes = doc.get("notes").as_string()
+                }
+                if doc.has("card_number") and doc.get("card_number").is_string() {
+                    p.card_number = doc.get("card_number").as_string()
+                }
+                if doc.has("card_exp") and doc.get("card_exp").is_string() {
+                    p.card_exp = doc.get("card_exp").as_string()
+                }
+                if doc.has("card_cvv") and doc.get("card_cvv").is_string() {
+                    p.card_cvv = doc.get("card_cvv").as_string()
+                }
+                if doc.has("api_key") and doc.get("api_key").is_string() {
+                    p.api_key = doc.get("api_key").as_string()
+                }
+            }
+        } catch {}
+        return p
+    }
+}
+
+export class SecretItem {
+    var id          : string
+    var folder_id   : string
+    var title       : string
+    var secret_type : string
+    var payload     : SecretPayload
+    var favorite    : bool
+    var created_at  : string
+    var updated_at  : string
+
+    fn init(id : string, folder_id : string, title : string, secret_type : string, payload : SecretPayload, favorite : bool, created_at : string, updated_at : string) {
+        self.id = id
+        self.folder_id = folder_id
+        self.title = title
+        self.secret_type = secret_type
+        self.payload = payload
+        self.favorite = favorite
+        self.created_at = created_at
+        self.updated_at = updated_at
+    }
+}
+
+export class FolderItem {
+    var id         : string
+    var parent_id  : string
+    var name       : string
+    var created_at : string
+    var updated_at : string
+
+    fn init(id : string, parent_id : string, name : string, created_at : string, updated_at : string) {
+        self.id = id
+        self.parent_id = parent_id
+        self.name = name
+        self.created_at = created_at
+        self.updated_at = updated_at
+    }
+}
+
+export class UuidHelper {
+    fn init() {}
+
+    static fn new_v4() -> string {
+        var id : uuid.Uuid = uuid.v4()
+        return id.to_string()
+    }
+
+    static fn new_v7() -> string {
+        var id : uuid.Uuid = uuid.v7()
+        return id.to_string()
+    }
+}

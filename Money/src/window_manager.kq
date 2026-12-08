@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Window Manager (MDI shell)
+// ===========================================================================
+
+program money
+
+import tui
+
+class WindowManager {
+    var desk : tui.Desktop
+    var i18n : I18n
+    var wallet : WalletDocument
+
+    var win_welcome : tui.Window
+    var win_welcome_view : RichContentView
+
+    var w_acc : AccountsWindow
+    var w_tx : TransactionsWindow
+    var w_sch : ScheduledWindow
+    var w_cat : CategoriesWindow
+    var w_cur : CurrenciesWindow
+    var w_lang : LanguagesWindow
+    var w_bgt : BudgetsWindow
+    var w_rep : ReportsWindow
+    var w_about : AboutDialogWindow
+    var w_help : HelpDialogWindow
+
+    fn init(var desk : tui.Desktop, i18n : I18n, var wallet : WalletDocument) var {
+        self.desk = desk
+        self.i18n = i18n
+        self.wallet = wallet
+
+        // Welcome window and instructions
+        self.win_welcome = tui.Window(i18n.t("win.welcome.title"), tui.Rect(2, 2, 64, 18))
+        self.win_welcome_view = RichContentView()
+        self.win_welcome.set_content(cast<tui.Widget>(self.win_welcome_view))
+
+        // Every MDI window of the application
+        self.w_acc = AccountsWindow.create(i18n)
+        self.w_tx = TransactionsWindow.create(i18n)
+        self.w_sch = ScheduledWindow.create(i18n)
+        self.w_cat = CategoriesWindow.create(i18n)
+        self.w_cur = CurrenciesWindow.create(i18n)
+        self.w_lang = LanguagesWindow.create(i18n)
+        self.w_bgt = BudgetsWindow.create(i18n)
+        self.w_rep = ReportsWindow.create(i18n)
+        self.w_about = AboutDialogWindow.create(i18n)
+        self.w_help = HelpDialogWindow.create(i18n)
+        self.w_help.set_context(desk, i18n)
+
+        self.set_wallet(wallet)
+        self.update_welcome_text()
+
+        // Windows open at startup
+        self.desk.add_window(self.win_welcome)
+        self.desk.add_window(self.w_acc.win)
+        self.desk.bring_to_front(self.w_acc.win)
+    }
+
+    fn set_wallet(var wallet : WalletDocument) var {
+        self.wallet = wallet
+        self.w_acc.set_context(self.desk, wallet, self.i18n)
+        self.w_acc.load_from_wallet(wallet)
+        self.w_tx.set_context(self.desk, wallet, self.i18n)
+        self.w_tx.load_from_wallet(wallet, DesktopActions.selected_account_id, self.i18n)
+        self.w_cat.set_context(self.desk, wallet, self.i18n)
+        self.w_cat.load_from_wallet(wallet)
+        self.w_cur.set_context(self.desk, wallet, self.i18n)
+        self.w_cur.load_from_wallet(wallet)
+        self.w_sch.set_context(self.desk, wallet, self.i18n)
+        self.w_sch.load_from_wallet(wallet)
+        self.w_bgt.set_context(self.desk, wallet, self.i18n)
+        self.w_bgt.load_from_wallet(wallet)
+        self.w_rep.set_context(self.desk, wallet, self.i18n)
+        self.w_rep.load_from_wallet(wallet)
+        self.update_welcome_text()
+    }
+
+    fn update_welcome_text() var {
+        self.win_welcome.title = self.i18n.t("win.welcome.title")
+        var file_status : string = self.wallet.metadata.title
+        if self.wallet.file_path != "" {
+            file_status = file_status + " (" + self.wallet.file_path + ")"
+        }
+        if self.wallet.is_dirty {
+            file_status = file_status + " *"
+        }
+        var txt : string = "=== Money ===\n" +
+            self.i18n.t("app.title") + "\n\n" +
+            self.i18n.t("welcome.wallet") + file_status + "\n" +
+            self.i18n.t("welcome.accounts") + "{self.wallet.accounts.len()}" + " │ " + self.i18n.t("welcome.transactions") + "{self.wallet.transactions.len()}" + "\n" +
+            self.i18n.t("status.language") + " : " + self.i18n.get_language_name() + " [" + self.i18n.get_language_code() + "]\n\n" +
+            self.i18n.t("welcome.hotkeys")
+        self.win_welcome_view.set_text(txt)
+    }
+
+    fn is_open(target : tui.Window) -> bool {
+        var i : int32 = 0
+        while i < self.desk.windows.len() {
+            if self.desk.windows[i].id == target.id {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    fn open_or_front(var target : tui.Window) var {
+        var w : tui.Window = target
+        w.open()
+        if self.is_open(w) {
+            self.desk.bring_to_front(w)
+        } else {
+            self.desk.add_window(w)
+        }
+    }
+
+    fn update_all_texts(i18n : I18n) var {
+        self.i18n = i18n
+        self.update_welcome_text()
+        self.w_acc.set_context(self.desk, self.wallet, i18n)
+        self.w_acc.update_text(i18n)
+        self.w_tx.set_context(self.desk, self.wallet, i18n)
+        self.w_tx.update_text(i18n)
+        self.w_sch.set_context(self.desk, self.wallet, i18n)
+        self.w_sch.update_text(i18n)
+        self.w_cat.set_context(self.desk, self.wallet, i18n)
+        self.w_cat.update_text(i18n)
+        self.w_cur.set_context(self.desk, self.wallet, i18n)
+        self.w_cur.update_text(i18n)
+        self.w_lang.update_text(i18n)
+        self.w_bgt.set_context(self.desk, self.wallet, i18n)
+        self.w_bgt.update_text(i18n)
+        self.w_rep.set_context(self.desk, self.wallet, i18n)
+        self.w_rep.update_text(i18n)
+        self.w_about.update_text(i18n)
+        self.w_help.set_context(self.desk, i18n)
+        self.w_help.update_text(i18n)
+    }
+
+    fn open_help_window() var {
+        self.w_help.prepare_open()
+        self.open_or_front(self.w_help.win)
+    }
+}

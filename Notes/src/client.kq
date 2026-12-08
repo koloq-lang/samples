@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Notes - The client: signing in to a notes server, and calling it
+// ===========================================================================
+
+module notes
+
+import root
+import stdext
+import io
+import encoding.json
+import net.oauth
+import mcp
+
+// The session the token source saves each renewed token to (one per process).
+var active_file : string = ""
+var active_passphrase : string = ""
+
+fn keep_token(token : net.oauth.Token) {
+    var s : Session = Session(active_file, active_passphrase)
+    s.load()
+    s.token = token
+    s.save()
+}
+
+fn show_code(code : net.oauth.DeviceCode) {
+    io.println("Open " + code.verification_uri + " on any device and type the code " + code.user_code)
+    if code.verification_uri_complete.len() > 0 {
+        io.println("(or open " + code.verification_uri_complete + ")")
+    }
+    io.println("Waiting for you to sign in...")
+    io.flush()
+}
+
+/#
+Signs the user in to the notes server at `url` and saves the session. The
+authorization server is found from the server itself (`mcp.discover_auth`).
+@param url        The server's endpoint.
+@param client_id  This client's identifier at the authorization server.
+@param device     With a code typed on another device, not this machine's browser.
+@param read_only  Ask only what the server asks at first (`notes:read`); a
+                  command that writes then signs in again for more.
+@returns          The scopes granted.
+#/
+export fn sign_in(var session : Session, url : string, client_id : string, device : bool, read_only : bool) -> array<string> {
+    val target : mcp.AuthTarget = mcp.discover_auth(url)
+    var scopes : array<string> = target.resource_metadata().scopes_supported()
+    if read_only or scopes.len() == 0 {
+        scopes = target.scopes()
+    }
+    val client : net.oauth.Client = net.oauth.Client(target.metadata(), client_id, "")
+    if device {
+        session.token = client.authorize_device(scopes, target.resource(), show_code)
+    } else {
+        session.token = client.authorize_in_browser(scopes, target.resource())
+    }
+    session.url = url
+    session.client_id = client_id
+    session.save()
+    return session.token.scopes
+}
+
+/#
+Connects to the server of a loaded session. The token is renewed when it
+expires, and the user signed in again when a tool needs more scopes; each new
+token is saved to the session file.
+#/
+export fn connect(session : Session, file : string, passphrase : string) -> mcp.Client {
+    active_file = file
+    active_passphrase = passphrase
+    val target : mcp.AuthTarget = mcp.discover_auth(session.url)
+    val client : net.oauth.Client = net.oauth.Client(target.metadata(), session.client_id, "")
+    var source : net.oauth.TokenSource = net.oauth.TokenSource(client, session.token)
+    source.on_refresh(keep_token)
+    return mcp.Client.connect(mcp.HttpTransport(session.url, source))
+}
+
+/# Signs out: the token revoked at the authorization server, the session forgotten. #/
+export fn sign_out(session : Session) {
+    try {
+        val target : mcp.AuthTarget = mcp.discover_auth(session.url)
+        net.oauth.Client(target.metadata(), session.client_id, "").revoke(session.token)
+    } catch (e : root.Exception) {
+        io.eprintln("the token could not be revoked: " + e.message)
+    }
+    session.clear()
+}

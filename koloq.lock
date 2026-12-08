@@ -1,0 +1,50 @@
+# AUTO-GENERATED — do not edit by hand.
+version = 2
+
+[[package]]
+name = "broker"
+version = "0.1.0"
+source = "path+Broker"
+resolved = "Broker"
+checksum = "kqsum2:5508bdf71a5d8e7e414cae880bcfea62e002ffca16193950ab67c85ccc322456"
+dependencies = []
+
+[[package]]
+name = "money"
+version = "1.0.0"
+source = "path+Money"
+resolved = "Money"
+checksum = "kqsum2:afcdac51f1dba864a0f77389012c9070333259243456f6c13e45528d1bfd920b"
+dependencies = []
+
+[[package]]
+name = "monitor"
+version = "0.1.0"
+source = "path+Monitor"
+resolved = "Monitor"
+checksum = "kqsum2:062362272ef93527cde45ad67d28d2d6b3a2c8a9d3e193f041b61e24ff5d95b4"
+dependencies = []
+
+[[package]]
+name = "notes"
+version = "0.1.0"
+source = "path+Notes"
+resolved = "Notes"
+checksum = "kqsum2:b490441acb928bf284a7c295a3f773f12f5a5977f874679117d70a32490383b8"
+dependencies = []
+
+[[package]]
+name = "probe"
+version = "0.1.0"
+source = "path+Probe"
+resolved = "Probe"
+checksum = "kqsum2:606a6d36f6c6bba1a591d796536557cbcfc276123942591d9ca31d82d0d08e62"
+dependencies = []
+
+[[package]]
+name = "vault"
+version = "0.1.0"
+source = "path+Vault"
+resolved = "Vault"
+checksum = "kqsum2:79ef08771892c519d847d2eae8ef257b02c89c650497db10cff85cc32491e3ed"
+dependencies = []

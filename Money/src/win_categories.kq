@@ -1,0 +1,376 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Categories window
+// ===========================================================================
+
+program money
+
+import tui
+import term
+
+/#
+A budget category with its type, its label and its description.
+#/
+class CategoryItem {
+    var id : string
+    var cat_type : string
+    var name : string
+    var description : string
+
+    fn init() var {
+        self.id = ""
+        self.cat_type = ""
+        self.name = ""
+        self.description = ""
+    }
+
+    fn init(id : string, cat_type : string, name : string, description : string) var {
+        self.id = id
+        self.cat_type = cat_type
+        self.name = name
+        self.description = description
+    }
+}
+
+/#
+Interactive component listing the budget categories.
+Built on the standard tui.Table widget for scrolling, the dynamic
+scrollbar, keyboard navigation and mouse handling.
+#/
+class CategoriesView extends tui.Widget {
+    var table : tui.Table
+    var categories : array<CategoryItem, 0>
+    var title : string
+    var command_text : string
+    var desk : tui.Desktop
+    var wallet : WalletDocument
+    var i18n : I18n
+    var has_context : bool
+
+    fn init() var {
+        super.init(true)
+        self.has_context = false
+        self.title = "Categories"
+        self.command_text = "Commands: [+] New  [M] Edit  [Del] Delete  [Enter] Edit"
+
+        var headers : array<string, 0> = ["Type", "Name", "Description"]
+        var widths : array<tui.Constraint, 0> = [
+            tui.Constraint.fixed(14),
+            tui.Constraint.fixed(30),
+            tui.Constraint.fill(1)
+        ]
+
+        self.table = tui.Table(headers, widths)
+        self.table.set_column_alignment(0, tui.Alignment.LEFT)
+        self.table.set_column_alignment(1, tui.Alignment.LEFT)
+        self.table.set_column_alignment(2, tui.Alignment.LEFT)
+        self.table.set_column_separator("│")
+
+        // Selected row style (bright blue, bold white text)
+        var sel_bg : tui.Color = tui.Color.blue()
+        var sel_st : tui.Style = tui.Style(tui.Color.white(), sel_bg).bold()
+        self.table.set_selected_style(sel_st)
+        self.table.set_sort(1, true) // Default sort: category name, ascending
+
+        self.load_default_categories()
+    }
+
+    fn load_from_wallet(wallet : WalletDocument) var {
+        self.wallet = wallet
+        var saved_idx : int32 = self.table.selected_index
+        self.categories = []
+        var i : int32 = 0
+        while i < wallet.categories.len() {
+            var cat : Category = wallet.categories[i]
+            var k_str : string = "EXPENSE"
+            if not self.has_context {
+                if cat.kind == "INCOME" { k_str = "INCOME" }
+                if cat.kind == "TRANSFER" { k_str = "TRANSFER" }
+            } else {
+                k_str = self.i18n.t("form.kind.expense")
+                if cat.kind == "INCOME" { k_str = self.i18n.t("form.kind.income") }
+                if cat.kind == "TRANSFER" { k_str = self.i18n.t("form.kind.transfer") }
+            }
+
+            self.categories.append(CategoryItem(cat.id, k_str, cat.name, cat.description))
+            i = i + 1
+        }
+
+        self.table.clear()
+        i = 0
+        while i < self.categories.len() {
+            var c_item : CategoryItem = self.categories[i]
+            var row : array<string, 0> = [c_item.cat_type, c_item.name, c_item.description]
+            self.table.add_row_with_tag(row, c_item.id)
+            i = i + 1
+        }
+        if saved_idx >= 0 and saved_idx < self.categories.len() {
+            self.table.selected_index = saved_idx
+        } else if self.categories.len() > 0 {
+            self.table.selected_index = 0
+        }
+        self.is_dirty = true
+    }
+
+    fn load_default_categories() var {
+        self.categories = []
+        self.categories.append(CategoryItem("cat_sal", "INCOME", "Salary & Bonuses", "Main pay and bonuses"))
+        self.categories.append(CategoryItem("cat_rev", "INCOME", "Investment Income", "Dividends, interest, capital gains"))
+        self.categories.append(CategoryItem("cat_ven", "INCOME", "Sales & Refunds", "Items sold, refunds"))
+        self.categories.append(CategoryItem("cat_all", "INCOME", "Benefits & Grants", "Social benefits, grants"))
+        self.categories.append(CategoryItem("cat_ali", "EXPENSE", "Food & Groceries", "Supermarkets, markets, bakery"))
+        self.categories.append(CategoryItem("cat_log", "EXPENSE", "Housing & Utilities", "Rent, building charges, water"))
+        self.categories.append(CategoryItem("cat_ene", "EXPENSE", "Energy & Heating", "Electricity, gas, heating oil"))
+        self.categories.append(CategoryItem("cat_tra", "EXPENSE", "Transport & Vehicle", "Fuel, tolls, public transport"))
+        self.categories.append(CategoryItem("cat_san", "EXPENSE", "Health & Insurance", "Health insurance, doctors, pharmacy"))
+        self.categories.append(CategoryItem("cat_loi", "EXPENSE", "Leisure & Dining", "Outings, restaurants, holidays"))
+        self.categories.append(CategoryItem("cat_imp", "EXPENSE", "Taxes", "Income tax, property tax"))
+        self.categories.append(CategoryItem("cat_abo", "EXPENSE", "Subscriptions & Media", "Phone, Internet, streaming"))
+        self.categories.append(CategoryItem("cat_hab", "EXPENSE", "Clothing & Personal Care", "Clothes, hairdresser, personal care"))
+        self.categories.append(CategoryItem("cat_epa", "TRANSFER", "Savings & Investments", "Savings accounts, brokerage, life insurance"))
+        self.categories.append(CategoryItem("cat_vir", "TRANSFER", "Internal Transfers", "Transfers between checking accounts"))
+
+        self.table.clear()
+        var i : int32 = 0
+        while i < self.categories.len() {
+            var cat : CategoryItem = self.categories[i]
+            var row : array<string, 0> = [cat.cat_type, cat.name, cat.description]
+            self.table.add_row_with_tag(row, cat.id)
+            i = i + 1
+        }
+    }
+
+    fn update_headers(i18n : I18n) var {
+        var headers : array<string, 0> = [
+            i18n.t("th.type"),
+            i18n.t("th.name"),
+            i18n.t("th.description")
+        ]
+        self.table.set_headers(headers)
+        self.is_dirty = true
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+
+        if DesktopActions.categories_changed {
+            DesktopActions.categories_changed = false
+            if self.has_context {
+                self.load_from_wallet(self.wallet)
+            }
+        }
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var title_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var hotkey_bracket_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+
+        // 1. Fill the background
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 1
+        var max_w : int32 = area.width - 2
+        if max_w <= 0 { return }
+
+        // 2. Title
+        buf.set_string(start_x, area.y, "=== " + self.title + " ===", title_style, max_w)
+
+        // 3. Standard tui.Table
+        var table_rect : tui.Rect = tui.Rect(start_x, area.y + 2, max_w, area.height - 4)
+        if table_rect.height > 0 and table_rect.width > 0 {
+            self.table.render(table_rect, buf)
+        }
+
+        // 4. Command bar at the bottom, adapted to the width
+        if area.height >= 3 {
+            var cmd_y : int32 = area.y + area.height - 1
+            var end_x : int32 = area.x + area.width - 1
+            var cur_c : int32 = start_x
+
+            // "Commands: " prefix when there is room
+            if max_w >= 50 {
+                var cmd_pref : string = "Commands: "
+                if self.has_context { cmd_pref = self.i18n.t("cmd.commands") }
+                buf.set_string(cur_c, cmd_y, cmd_pref, default_style, end_x - cur_c)
+                cur_c = cur_c + cmd_pref.len()
+            }
+
+            // [+] New
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[+]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_n : string = " New  "
+                if self.has_context { lbl_n = " " + self.i18n.t("cmd.new") + "  " }
+                if max_w < 44 { lbl_n = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_n, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_n.len()
+            }
+
+            // [M] Edit
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[M]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_m : string = " Edit  "
+                if self.has_context { lbl_m = " " + self.i18n.t("cmd.edit") + "  " }
+                if max_w < 44 { lbl_m = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_m, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_m.len()
+            }
+
+            // [Del] Delete
+            var k_del : string = "[Del]"
+            if self.has_context { k_del = self.i18n.t("cmd.key_del") }
+            if cur_c + k_del.len() <= end_x {
+                buf.set_string(cur_c, cmd_y, k_del, hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + k_del.len()
+                var lbl_s : string = " Delete  "
+                if self.has_context { lbl_s = " " + self.i18n.t("cmd.delete") + "  " }
+                if max_w < 44 { lbl_s = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_s, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_s.len()
+            }
+
+            // [Enter] Edit
+            if cur_c + 7 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[Enter]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 7
+                var lbl_ent : string = " Edit"
+                if self.has_context { lbl_ent = " " + self.i18n.t("cmd.edit") }
+                if cur_c + lbl_ent.len() <= end_x {
+                    buf.set_string(cur_c, cmd_y, lbl_ent, default_style, end_x - cur_c)
+                }
+            }
+        }
+    }
+
+    fn open_new_dialog() var {
+        if not self.has_context { return }
+        var dlg : CategoryDialogWindow = CategoryDialogWindow.create(
+            self.desk,
+            self.wallet,
+            self.i18n,
+            true,
+            Category("", "", "EXPENSE", "", "", "")
+        )
+        self.desk.add_window(dlg.win)
+        self.desk.bring_to_front(dlg.win)
+    }
+
+    fn open_edit_dialog() var {
+        if not self.has_context { return }
+        var sel_id : string = self.table.get_selected_tag()
+        if sel_id.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.categories.len() {
+            sel_id = self.categories[self.table.selected_index].id
+        }
+        if sel_id.len() > 0 {
+            var cat : Category = self.wallet.get_category_by_id(sel_id)
+            var dlg : CategoryDialogWindow = CategoryDialogWindow.create(
+                self.desk,
+                self.wallet,
+                self.i18n,
+                false,
+                cat
+            )
+            self.desk.add_window(dlg.win)
+            self.desk.bring_to_front(dlg.win)
+        }
+    }
+
+    fn trigger_delete() var {
+        if not self.has_context { return }
+        var sel_id : string = self.table.get_selected_tag()
+        if sel_id.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.categories.len() {
+            sel_id = self.categories[self.table.selected_index].id
+        }
+        if sel_id.len() > 0 {
+            var cat : Category = self.wallet.get_category_by_id(sel_id)
+            if self.wallet.is_category_used(sel_id) {
+                var alert : MessageDialogWindow = MessageDialogWindow.create(
+                    self.desk,
+                    self.i18n.t("dialog.error.title"),
+                    self.i18n.t("dialog.error.cat_in_use")
+                )
+                self.desk.add_window(alert.win)
+                self.desk.bring_to_front(alert.win)
+                return
+            }
+            var confirm_dlg : ConfirmDeleteCategoryDialogWindow = ConfirmDeleteCategoryDialogWindow.create(
+                self.desk,
+                self.wallet,
+                self.i18n,
+                cat.id,
+                cat.name
+            )
+            self.desk.add_window(confirm_dlg.win)
+            self.desk.bring_to_front(confirm_dlg.win)
+        }
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.ENTER or ev.ch == 'm' or ev.ch == 'M' {
+                self.open_edit_dialog()
+                return true
+            } else if (ev.key == term.Key.CHAR and (ev.ch == '+' or ev.ch == 'n' or ev.ch == 'N' or ev.ch == 'a' or ev.ch == 'A')) or ev.key == term.Key.INSERT {
+                self.open_new_dialog()
+                return true
+            } else if ev.key == term.Key.DELETE or (ev.key == term.Key.CHAR and (ev.ch == 's' or ev.ch == 'S')) {
+                self.trigger_delete()
+                return true
+            }
+        }
+
+        if self.table.handle_event(ev) {
+            if self.table.is_activated {
+                self.table.is_activated = false
+                self.open_edit_dialog()
+            }
+            self.is_dirty = true
+            return true
+        }
+        return false
+    }
+}
+
+/#
+MDI window of the budget categories.
+#/
+class CategoriesWindow {
+    var win : tui.Window
+    var view : CategoriesView
+
+    fn init() var {
+        self.win = tui.Window("", tui.Rect(2, 2, 92, 19))
+        self.view = CategoriesView()
+        self.win.set_content(cast<tui.Widget>(self.view))
+    }
+
+    fn set_context(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n) var {
+        self.view.desk = desk
+        self.view.wallet = wallet
+        self.view.i18n = i18n
+        self.view.has_context = true
+    }
+
+    fn load_from_wallet(wallet : WalletDocument) var {
+        self.view.load_from_wallet(wallet)
+    }
+
+    fn update_text(i18n : I18n) var {
+        self.view.i18n = i18n
+        self.win.title = i18n.t("win.categories.title")
+        self.view.title = i18n.t("win.categories.title")
+        self.view.update_headers(i18n)
+        if self.view.has_context {
+            self.view.load_from_wallet(self.view.wallet)
+        }
+        self.view.is_dirty = true
+    }
+
+    static fn create(i18n : I18n) -> CategoriesWindow {
+        var w : CategoriesWindow = CategoriesWindow()
+        w.update_text(i18n)
+        return w
+    }
+}

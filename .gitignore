@@ -1,0 +1,27 @@
+# Koloq build artifacts and binaries
+*.kqo
+*.kqx
+*.kqa
+*.kqs
+*.kqd
+target/
+**/target/
+
+# Koloq compiler cache
+.koloq-cache/
+**/.koloq-cache/
+.koloq/
+**/.koloq/
+
+# Ignore .agents symbolic link
+.agents
+.agents/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+
+# Sensitive local datasets
+dataset/
+**/dataset/
+

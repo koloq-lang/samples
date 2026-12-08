@@ -1,0 +1,241 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Desktop UI Builder (MenuBar, StatusLine & Workspace)
+// ===========================================================================
+
+program money
+
+import tui
+
+class DesktopActions {
+    fn init() var {}
+
+    static var cascade_requested : bool = false
+    static var tile_requested : bool = false
+    static var quit_requested : bool = false
+    static var lang_requested : bool = false
+    static var close_active_requested : bool = false
+
+    static var new_wallet_requested : bool = false
+    static var open_wallet_requested : bool = false
+    static var save_wallet_requested : bool = false
+    static var save_as_wallet_requested : bool = false
+    static var wallet_to_open : string = ""
+    static var wallet_open_confirmed : bool = false
+    static var wallet_to_new : string = ""
+    static var wallet_new_confirmed : bool = false
+    static var wallet_to_save_as : string = ""
+    static var wallet_save_as_confirmed : bool = false
+
+    static var open_accounts_requested : bool = false
+    static var open_ledger_requested : bool = false
+    static var selected_account_id : string = "acc_01"
+    static var selected_account_name : string = "Main Checking Account"
+    static var selected_account_currency : string = "EUR"
+    static var open_scheduled_requested : bool = false
+    static var open_categories_requested : bool = false
+    static var open_currencies_requested : bool = false
+    static var open_languages_requested : bool = false
+    static var switch_language_requested : bool = false
+    static var switch_language_code : string = "fr"
+    static var open_budgets_requested : bool = false
+    static var categories_changed : bool = false
+    static var currencies_changed : bool = false
+    static var accounts_changed : bool = false
+    static var transactions_changed : bool = false
+    static var scheduled_changed : bool = false
+    static var budgets_changed : bool = false
+    static var open_reports_requested : bool = false
+    static var open_about_requested : bool = false
+    static var open_help_requested : bool = false
+    static var cut_requested : bool = false
+    static var copy_requested : bool = false
+    static var paste_requested : bool = false
+    static var clipboard_data : string = ""
+    static var status_notification : string = ""
+}
+
+fn desktop_dummy_action() {
+    return
+}
+
+fn action_new_wallet() {
+    DesktopActions.new_wallet_requested = true
+}
+
+fn action_open_wallet() {
+    DesktopActions.open_wallet_requested = true
+}
+
+fn action_save_wallet() {
+    DesktopActions.save_wallet_requested = true
+}
+
+fn action_save_as_wallet() {
+    DesktopActions.save_as_wallet_requested = true
+}
+
+fn action_cascade() {
+    DesktopActions.cascade_requested = true
+}
+
+fn action_tile() {
+    DesktopActions.tile_requested = true
+}
+
+fn action_quit() {
+    DesktopActions.quit_requested = true
+}
+
+fn action_lang() {
+    DesktopActions.lang_requested = true
+}
+
+fn action_close_active() {
+    DesktopActions.close_active_requested = true
+}
+
+fn action_open_accounts() {
+    DesktopActions.open_accounts_requested = true
+}
+
+fn action_open_ledger() {
+    DesktopActions.open_ledger_requested = true
+}
+
+fn action_open_scheduled() {
+    DesktopActions.open_scheduled_requested = true
+}
+
+fn action_open_categories() {
+    DesktopActions.open_categories_requested = true
+}
+
+fn action_open_currencies() {
+    DesktopActions.open_currencies_requested = true
+}
+
+fn action_open_languages() {
+    DesktopActions.open_languages_requested = true
+}
+
+fn action_open_budgets() {
+    DesktopActions.open_budgets_requested = true
+}
+
+fn action_open_reports() {
+    DesktopActions.open_reports_requested = true
+}
+
+fn action_open_about() {
+    DesktopActions.open_about_requested = true
+}
+
+fn action_open_help() {
+    DesktopActions.open_help_requested = true
+}
+
+fn action_cut() {
+    DesktopActions.cut_requested = true
+}
+
+fn action_copy() {
+    DesktopActions.copy_requested = true
+}
+
+fn action_paste() {
+    DesktopActions.paste_requested = true
+}
+
+class DesktopUIBuilder {
+    fn init() var {}
+
+    static fn build_menu_bar(i18n : I18n, alt_active : bool = false) -> tui.MenuBar {
+        var bar : tui.MenuBar = tui.MenuBar()
+        bar.set_show_hotkeys(false)
+        bar.set_alt_active(alt_active)
+        bar.set_menu_key(term.Key.F2)
+
+        // 1. [F]ile
+        var m_file : tui.MenuDropdown = bar.add_menu(i18n.t("menu.file"), 'F')
+        m_file.add_item(i18n.t("menu.file.new"), "Ctrl+N", action_new_wallet)
+        m_file.add_item(i18n.t("menu.file.open"), "Ctrl+O", action_open_wallet)
+        m_file.add_item(i18n.t("menu.file.save"), "Ctrl+S", action_save_wallet)
+        m_file.add_item(i18n.t("menu.file.save_as"), "", action_save_as_wallet)
+        m_file.add_item(i18n.t("menu.file.close"), "Alt+F3", action_close_active)
+        m_file.add_separator()
+        m_file.add_item(i18n.t("menu.file.exit"), "Alt+X", action_quit)
+
+        // 2. [E]dit
+        var m_edit : tui.MenuDropdown = bar.add_menu(i18n.t("menu.edit"), 'E')
+        m_edit.add_item(i18n.t("menu.edit.cut"), "Ctrl+X", action_cut)
+        m_edit.add_item(i18n.t("menu.edit.copy"), "Ctrl+C", action_copy)
+        m_edit.add_item(i18n.t("menu.edit.paste"), "Ctrl+V", action_paste)
+
+        var hk_view : char = 'A'
+        var hk_tools : char = 'O'
+        var hk_help : char = 'd'
+        if i18n.get_language() == "en" {
+            hk_view = 'V'
+            hk_tools = 'T'
+            hk_help = 'H'
+        }
+
+        // 3. [V]iew (French: [A]ffichage)
+        var m_view : tui.MenuDropdown = bar.add_menu(i18n.t("menu.view"), hk_view)
+        m_view.add_item(i18n.t("menu.view.cascade"), "F4", action_cascade)
+        m_view.add_item(i18n.t("menu.view.tile"), "F5", action_tile)
+
+        // 4. [T]ools (French: [O]utils)
+        var m_tools : tui.MenuDropdown = bar.add_menu(i18n.t("menu.tools"), hk_tools)
+        m_tools.add_item(i18n.t("menu.tools.accounts"), "Ctrl+A", action_open_accounts)
+        m_tools.add_item(i18n.t("menu.tools.scheduled"), "Ctrl+P", action_open_scheduled)
+        m_tools.add_item(i18n.t("menu.tools.categories"), "", action_open_categories)
+        m_tools.add_item(i18n.t("menu.tools.currencies"), "", action_open_currencies)
+        m_tools.add_item(i18n.t("menu.tools.budgets"), "Ctrl+B", action_open_budgets)
+        m_tools.add_item(i18n.t("menu.tools.reports"), "Ctrl+R", action_open_reports)
+        m_tools.add_separator()
+        m_tools.add_item(i18n.t("menu.tools.languages"), "", action_open_languages)
+
+        // 5. [H]elp (French: Ai[d]e)
+        var m_help : tui.MenuDropdown = bar.add_menu(i18n.t("menu.help"), hk_help)
+        m_help.add_item(i18n.t("menu.help.keyboard"), "F1", action_open_help)
+        m_help.add_separator()
+        m_help.add_item(i18n.t("menu.help.about"), "", action_open_about)
+
+        return bar
+    }
+
+    static fn build_status_line(i18n : I18n, account_name : string, currency_code : string, due_count : int32) -> tui.StatusLine {
+        var s : tui.StatusLine = tui.StatusLine()
+
+        var act_display : string = account_name
+        if act_display.len() > 18 {
+            act_display = act_display[0:15] + "..."
+        }
+        if act_display == "" {
+            act_display = i18n.t("status.no_account")
+        }
+
+        s.items.append(tui.StatusItem(i18n.t("status.account"), act_display))
+        s.items.append(tui.StatusItem(i18n.t("status.currency"), currency_code))
+        s.items.append(tui.StatusItem(i18n.t("status.language"), i18n.get_language_code()))
+
+        if due_count > 0 {
+            var alert_lbl : string = "! " + i18n.t("status.due_alert")
+            s.items.append(tui.StatusItem(alert_lbl, "{due_count}"))
+        }
+
+        if DesktopActions.status_notification != "" {
+            s.items.append(tui.StatusItem("★", DesktopActions.status_notification))
+        }
+
+        s.items.append(tui.StatusItem("F1", i18n.t("menu.help")))
+        s.items.append(tui.StatusItem("F2", i18n.t("status.key_menu")))
+        s.items.append(tui.StatusItem("Tab", i18n.t("status.key_window")))
+        s.items.append(tui.StatusItem("Esc", i18n.t("status.key_quit")))
+
+        return s
+    }
+}

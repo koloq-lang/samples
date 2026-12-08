@@ -1,0 +1,213 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Monitor - Process Inspector
+// ===========================================================================
+
+module monitor
+
+import process
+import convert
+
+export class ProcessInspector {
+    fn init() {}
+
+    static fn parse_entry(raw_line : string) -> ProcessEntry {
+        var line : string = raw_line.trim()
+        if line.len() == 0 {
+            return ProcessEntry(-1, -1, "", 0.0, 0.0, "")
+        }
+
+        var tokens : array<string, 0> = []
+        var i : int32 = 0
+        var n : int32 = line.len()
+        var in_token : bool = false
+        var tok_start : int32 = 0
+        var fifth_token_end : int32 = -1
+
+        while i < n and tokens.len() < 5 {
+            var c : char = line.char_at(i)
+            var is_ws : bool = (c == ' ' or c == '\t')
+            if not in_token {
+                if not is_ws {
+                    in_token = true
+                    tok_start = i
+                }
+            } else {
+                if is_ws {
+                    in_token = false
+                    tokens.append(line.substring(tok_start, i))
+                    if tokens.len() == 5 {
+                        fifth_token_end = i
+                    }
+                }
+            }
+            i = i + 1
+        }
+        if in_token and tokens.len() < 5 {
+            tokens.append(line.substring(tok_start, n))
+            if tokens.len() == 5 {
+                fifth_token_end = n
+            }
+        }
+
+        if tokens.len() < 5 {
+            return ProcessEntry(-1, -1, "", 0.0, 0.0, "")
+        }
+
+        if tokens[0].lower() == "pid" {
+            return ProcessEntry(-1, -1, "", 0.0, 0.0, "")
+        }
+
+        var pid : int64 = -1
+        var ppid : int64 = 0
+        var cpu : float64 = 0.0
+        var mem : float64 = 0.0
+
+        try {
+            pid = tokens[0].parse_int64()
+        } catch {
+            return ProcessEntry(-1, -1, "", 0.0, 0.0, "")
+        }
+        try {
+            ppid = tokens[1].parse_int64()
+        } catch {
+            ppid = 0
+        }
+        var cpu_raw : string = tokens[2].replace(",", ".")
+        var mem_raw : string = tokens[3].replace(",", ".")
+        try {
+            cpu = cpu_raw.parse_float64()
+        } catch {
+            cpu = 0.0
+        }
+        try {
+            mem = mem_raw.parse_float64()
+        } catch {
+            mem = 0.0
+        }
+
+        var user : string = tokens[4]
+        var cmd : string = ""
+        if fifth_token_end >= 0 and fifth_token_end < n {
+            cmd = line.substring(fifth_token_end, n).trim()
+        }
+        if cmd == "" {
+            cmd = "unknown"
+        }
+
+        return ProcessEntry(pid, ppid, user, cpu, mem, cmd)
+    }
+
+    static fn list_processes(max_entries : int32 = 60) -> array<ProcessEntry, 0> {
+        var results : array<ProcessEntry, 0> = []
+        var limit : int32 = max_entries
+        if limit <= 0 {
+            limit = 60
+        }
+        try {
+            var cmd : process.Command = process.Command.create("ps")
+            _ = cmd.env("LC_ALL", "C")
+            _ = cmd.env("LC_NUMERIC", "C")
+            _ = cmd.arg("-ax")
+            _ = cmd.arg("-o")
+            _ = cmd.arg("pid,ppid,%cpu,%mem,user,comm")
+            _ = cmd.arg("-r")
+            var out : process.Output = cmd.output()
+            if out.code != 0 {
+                cmd = process.Command.create("ps")
+                _ = cmd.env("LC_ALL", "C")
+                _ = cmd.env("LC_NUMERIC", "C")
+                _ = cmd.arg("-ax")
+                _ = cmd.arg("-o")
+                _ = cmd.arg("pid,ppid,%cpu,%mem,user,comm")
+                out = cmd.output()
+            }
+            if out.code == 0 {
+                var text : string = process.stdout_string(out)
+                var lines : array<string, 0> = text.split("\n")
+                var idx : int32 = 0
+                while idx < lines.len() and results.len() < limit {
+                    var pe : ProcessEntry = ProcessInspector.parse_entry(lines[idx])
+                    if pe.pid >= 0 {
+                        results.append(pe)
+                    }
+                    idx = idx + 1
+                }
+            }
+        } catch {
+            // Graceful handling if ps execution fails
+        }
+        return results
+    }
+
+    static fn sort_by_cpu(procs : array<ProcessEntry, 0>) -> array<ProcessEntry, 0> {
+        var sorted : array<ProcessEntry, 0> = []
+        var i : int32 = 0
+        while i < procs.len() {
+            sorted.append(procs[i])
+            i = i + 1
+        }
+        var n : int32 = sorted.len()
+        var a : int32 = 0
+        while a < n - 1 {
+            var max_idx : int32 = a
+            var b : int32 = a + 1
+            while b < n {
+                if sorted[b].cpu_percent > sorted[max_idx].cpu_percent {
+                    max_idx = b
+                }
+                b = b + 1
+            }
+            if max_idx != a {
+                var tmp : ProcessEntry = sorted[a]
+                sorted[a] = sorted[max_idx]
+                sorted[max_idx] = tmp
+            }
+            a = a + 1
+        }
+        return sorted
+    }
+
+    static fn sort_by_mem(procs : array<ProcessEntry, 0>) -> array<ProcessEntry, 0> {
+        var sorted : array<ProcessEntry, 0> = []
+        var i : int32 = 0
+        while i < procs.len() {
+            sorted.append(procs[i])
+            i = i + 1
+        }
+        var n : int32 = sorted.len()
+        var a : int32 = 0
+        while a < n - 1 {
+            var max_idx : int32 = a
+            var b : int32 = a + 1
+            while b < n {
+                if sorted[b].mem_percent > sorted[max_idx].mem_percent {
+                    max_idx = b
+                }
+                b = b + 1
+            }
+            if max_idx != a {
+                var tmp : ProcessEntry = sorted[a]
+                sorted[a] = sorted[max_idx]
+                sorted[max_idx] = tmp
+            }
+            a = a + 1
+        }
+        return sorted
+    }
+
+    static fn top_n(procs : array<ProcessEntry, 0>, limit : int32) -> array<ProcessEntry, 0> {
+        var res : array<ProcessEntry, 0> = []
+        var i : int32 = 0
+        var max_items : int32 = limit
+        if max_items > procs.len() {
+            max_items = procs.len()
+        }
+        while i < max_items {
+            res.append(procs[i])
+            i = i + 1
+        }
+        return res
+    }
+}

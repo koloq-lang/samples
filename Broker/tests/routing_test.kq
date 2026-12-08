@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Topic Routing Unit Tests - Module broker
+// ===========================================================================
+
+program routing_test
+
+import test
+import broker
+
+fn test_topic_pattern_matching() {
+    // Exact matching
+    test.assert_true(broker.match_topic_pattern("sensors/temp", "sensors/temp"))
+    test.assert_false(broker.match_topic_pattern("sensors/temp", "sensors/pressure"))
+    test.assert_false(broker.match_topic_pattern("sensors/temp", "sensors/temp/room1"))
+
+    // Single-level wildcard (+)
+    test.assert_true(broker.match_topic_pattern("sensors/+/temp", "sensors/kitchen/temp"))
+    test.assert_true(broker.match_topic_pattern("sensors/+/temp", "sensors/bedroom/temp"))
+    test.assert_false(broker.match_topic_pattern("sensors/+/temp", "sensors/temp"))
+    test.assert_false(broker.match_topic_pattern("sensors/+/temp", "sensors/a/b/temp"))
+
+    // Single-level wildcard (*)
+    test.assert_true(broker.match_topic_pattern("sensors/*/temp", "sensors/kitchen/temp"))
+
+    // Multi-level wildcard (#)
+    test.assert_true(broker.match_topic_pattern("#", "any/random/topic/path"))
+    test.assert_true(broker.match_topic_pattern("orders/#", "orders"))
+    test.assert_true(broker.match_topic_pattern("orders/#", "orders/eu"))
+    test.assert_true(broker.match_topic_pattern("orders/#", "orders/eu/checkout/confirmed"))
+    test.assert_false(broker.match_topic_pattern("orders/#", "invoices/eu"))
+
+    // Combined wildcards
+    test.assert_true(broker.match_topic_pattern("telemetry/+/data/#", "telemetry/device1/data/cpu/load"))
+    test.assert_false(broker.match_topic_pattern("telemetry/+/data/#", "telemetry/device1/info"))
+}
+
+fn test_topic_router_subscriptions() {
+    var router : broker.TopicRouter = broker.TopicRouter()
+
+    test.assert_true(router.subscribe("sensors/+/temp", "client-1"))
+    test.assert_false(router.subscribe("sensors/+/temp", "client-1")) // Duplicate
+    test.assert_true(router.subscribe("sensors/#", "client-2"))
+    test.assert_true(router.subscribe("orders/#", "client-3"))
+
+    test.assert_true(router.subscription_count() == 3)
+
+    // Test match
+    var subs_kitchen : array<string, 0> = router.match_subscribers("sensors/kitchen/temp")
+    test.assert_true(subs_kitchen.len() == 2) // client-1 and client-2
+
+    var subs_orders : array<string, 0> = router.match_subscribers("orders/eu/pay")
+    test.assert_true(subs_orders.len() == 1)
+    test.assert_true(subs_orders[0] == "client-3")
+
+    var subs_none : array<string, 0> = router.match_subscribers("unknown/path")
+    test.assert_true(subs_none.len() == 0)
+}
+
+fn test_topic_router_unsubscription() {
+    var router : broker.TopicRouter = broker.TopicRouter()
+    _ = router.subscribe("topic/a", "client-1")
+    _ = router.subscribe("topic/b", "client-1")
+    _ = router.subscribe("topic/b", "client-2")
+
+    test.assert_true(router.subscription_count() == 3)
+
+    // Specific unsubscribe
+    test.assert_true(router.unsubscribe("topic/a", "client-1"))
+    test.assert_false(router.unsubscribe("topic/a", "client-1"))
+    test.assert_true(router.subscription_count() == 2)
+
+    // Unsubscribe all for client-1
+    test.assert_true(router.unsubscribe_all("client-1") == 1)
+    test.assert_true(router.subscription_count() == 1)
+
+    // Only client-2 remains for topic/b
+    var subs_b : array<string, 0> = router.match_subscribers("topic/b")
+    test.assert_true(subs_b.len() == 1)
+    test.assert_true(subs_b[0] == "client-2")
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("topic_pattern_matching", test_topic_pattern_matching)
+    runner.add("topic_router_subscriptions", test_topic_router_subscriptions)
+    runner.add("topic_router_unsubscription", test_topic_router_unsubscription)
+    return runner.run_and_report()
+}

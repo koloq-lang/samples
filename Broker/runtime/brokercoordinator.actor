@@ -1,0 +1,14 @@
+[actor]
+class = "broker.BrokerCoordinator"
+call_wait_timeout = "3s"
+
+[supervision]
+strategy = "one-for-one"
+max_restarts = 5
+within = "1min"
+
+[restart]
+policy = "on-failure"
+backoff = "exponential"
+backoff_initial_ms = 100
+backoff_max_ms = 2000

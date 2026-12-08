@@ -1,0 +1,250 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Probe - Payload Highlighter & Lexical Styler
+// ===========================================================================
+
+module probe
+
+import text
+import term
+import encoding.json
+
+export fn lbrace() -> string {
+    var sb : text.StringBuilder = text.StringBuilder()
+    sb.append_char(cast<char>(123))
+    return sb.to_string()
+}
+
+export fn rbrace() -> string {
+    var sb : text.StringBuilder = text.StringBuilder()
+    sb.append_char(cast<char>(125))
+    return sb.to_string()
+}
+
+export fn col_key(s : string, is_light : bool) -> string {
+    if is_light {
+        return term.bold(term.blue(s))
+    }
+    return term.bold(term.cyan(s))
+}
+
+export fn col_str(s : string, is_light : bool) -> string {
+    if is_light {
+        return term.green(s)
+    }
+    return term.green(s)
+}
+
+export fn col_num(s : string, is_light : bool) -> string {
+    if is_light {
+        return term.magenta(s)
+    }
+    return term.yellow(s)
+}
+
+export fn col_bool(s : string, is_light : bool) -> string {
+    if is_light {
+        return term.bold(term.magenta(s))
+    }
+    return term.bold(term.magenta(s))
+}
+
+export fn col_null(s : string, is_light : bool) -> string {
+    return term.dim(term.gray(s))
+}
+
+export fn col_punct(s : string, is_light : bool) -> string {
+    if is_light {
+        return term.blue(s)
+    }
+    return term.dim(term.white(s))
+}
+
+export fn col_tag(s : string, is_light : bool) -> string {
+    if is_light {
+        return term.bold(term.blue(s))
+    }
+    return term.bold(term.cyan(s))
+}
+
+export fn col_attr(s : string, is_light : bool) -> string {
+    if is_light {
+        return term.magenta(s)
+    }
+    return term.yellow(s)
+}
+
+fn make_indent(level : int32) -> string {
+    var sb : text.StringBuilder = text.StringBuilder()
+    var i : int32 = 0
+    while i < level * 2 {
+        sb.append_char(' ')
+        i = i + 1
+    }
+    return sb.to_string()
+}
+
+export fn detect_mime_type(content_type : string, body : string) -> string {
+    var low : string = content_type.lower()
+    if low.contains("json") {
+        return "json"
+    }
+    if low.contains("yaml") or low.contains("x-yaml") {
+        return "yaml"
+    }
+    if low.contains("xml") or low.contains("html") {
+        return "xml"
+    }
+
+    // Heuristic detection from body bytes
+    var trimmed : string = body.trim()
+    var b : array<uint8, 0> = trimmed.bytes()
+    if b.len() > 0 {
+        if b[0] == 123 or b[0] == 91 { // '{' or '['
+            return "json"
+        }
+        if b[0] == 60 { // '<'
+            return "xml"
+        }
+    }
+    return "text"
+}
+
+export fn format_json_tree(node : encoding.json.JsonValue, indent_level : int32, is_light : bool) -> string {
+    if node.is_null() {
+        return col_null("null", is_light)
+    }
+    if node.is_bool() {
+        if node.as_bool() {
+            return col_bool("true", is_light)
+        }
+        return col_bool("false", is_light)
+    }
+    if node.is_int() {
+        return col_num(node.as_int().to_string(), is_light)
+    }
+    if node.is_float() {
+        return col_num(node.as_float().to_string(), is_light)
+    }
+    if node.is_string() {
+        var raw_str : string = node.as_string()
+        var escaped : string = raw_str.replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t")
+        return col_str("\"" + escaped + "\"", is_light)
+    }
+
+    if node.is_array() {
+        if node.len() == 0 {
+            return col_punct("[]", is_light)
+        }
+        var sb : text.StringBuilder = text.StringBuilder()
+        sb.append(col_punct("[\n", is_light))
+        var next_indent : string = make_indent(indent_level + 1)
+        var i : int32 = 0
+        while i < node.len() {
+            sb.append(next_indent)
+            sb.append(format_json_tree(node.at(i), indent_level + 1, is_light))
+            if i + 1 < node.len() {
+                sb.append(col_punct(",", is_light))
+            }
+            sb.append("\n")
+            i = i + 1
+        }
+        sb.append(make_indent(indent_level))
+        sb.append(col_punct("]", is_light))
+        return sb.to_string()
+    }
+
+    if node.is_object() {
+        var keys : array<string, 0> = node.keys()
+        if keys.len() == 0 {
+            return col_punct(lbrace() + rbrace(), is_light)
+        }
+        var sb : text.StringBuilder = text.StringBuilder()
+        sb.append(col_punct(lbrace() + "\n", is_light))
+        var next_indent : string = make_indent(indent_level + 1)
+        var i : int32 = 0
+        while i < keys.len() {
+            var k : string = keys[i]
+            sb.append(next_indent)
+            sb.append(col_key("\"" + k + "\"", is_light))
+            sb.append(col_punct(": ", is_light))
+            sb.append(format_json_tree(node.get(k), indent_level + 1, is_light))
+            if i + 1 < keys.len() {
+                sb.append(col_punct(",", is_light))
+            }
+            sb.append("\n")
+            i = i + 1
+        }
+        sb.append(make_indent(indent_level))
+        sb.append(col_punct(rbrace(), is_light))
+        return sb.to_string()
+    }
+
+    return ""
+}
+
+export fn highlight_json(raw : string, is_light : bool) -> string {
+    var trimmed : string = raw.trim()
+    if trimmed.len() == 0 {
+        return ""
+    }
+    try {
+        var doc : encoding.json.JsonValue = encoding.json.parse(trimmed)
+        return format_json_tree(doc, 0, is_light)
+    } catch {
+        return raw
+    }
+}
+
+export fn highlight_xml(raw : string, is_light : bool) -> string {
+    var sb : text.StringBuilder = text.StringBuilder()
+    var in_tag : bool = false
+    var in_attr_val : bool = false
+    var i : int32 = 0
+    var chars : array<uint8, 0> = raw.bytes()
+
+    while i < chars.len() {
+        var c : uint8 = chars[i]
+        if c == 60 { // '<'
+            in_tag = true
+            sb.append(col_tag("<", is_light))
+        } else if c == 62 { // '>'
+            in_tag = false
+            sb.append(col_tag(">", is_light))
+        } else if in_tag and c == 34 { // '"'
+            in_attr_val = not in_attr_val
+            sb.append(col_str("\"", is_light))
+        } else {
+            var ch_sb : text.StringBuilder = text.StringBuilder()
+            ch_sb.append_char(cast<char>(c))
+            var ch_str : string = ch_sb.to_string()
+            if in_tag {
+                if in_attr_val {
+                    sb.append(col_str(ch_str, is_light))
+                } else if c == 61 { // '='
+                    sb.append(col_punct("=", is_light))
+                } else if c == 32 { // ' '
+                    sb.append(" ")
+                } else {
+                    sb.append(col_tag(ch_str, is_light))
+                }
+            } else {
+                sb.append(ch_str)
+            }
+        }
+        i = i + 1
+    }
+    return sb.to_string()
+}
+
+export fn highlight_payload(body : string, content_type : string, is_light : bool) -> string {
+    var mime : string = detect_mime_type(content_type, body)
+    if mime == "json" {
+        return highlight_json(body, is_light)
+    }
+    if mime == "xml" {
+        return highlight_xml(body, is_light)
+    }
+    return body
+}

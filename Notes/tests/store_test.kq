@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// The notes store: each user's notes, kept apart
+// ===========================================================================
+
+program store_test
+
+import test
+import notes
+
+fn test_add_and_find() {
+    var store : notes.NoteStore = notes.NoteStore(":memory:")
+    test.assert_eq<int64>(store.add("alice", "Ship the release on Friday"), 1)
+    test.assert_eq<int64>(store.add("alice", "Book the meeting room"), 2)
+    test.assert_eq<int32>(store.find("alice", "").len(), 2)
+    var found : array<notes.Note> = store.find("alice", "RELEASE")
+    test.assert_eq<int32>(found.len(), 1)
+    test.assert_eq<string>(found[0].text, "Ship the release on Friday")
+    test.assert_eq<int32>(store.find("alice", "nothing").len(), 0)
+    store.close()
+}
+
+fn test_owners_are_kept_apart() {
+    var store : notes.NoteStore = notes.NoteStore(":memory:")
+    val alices : int64 = store.add("alice", "Alice's note")
+    _ = store.add("bob", "Bob's note")
+    test.assert_eq<int32>(store.find("bob", "").len(), 1)
+    test.assert_eq<string>(store.find("bob", "")[0].text, "Bob's note")
+    test.assert_false(store.remove("bob", alices))
+    test.assert_eq<int32>(store.find("alice", "").len(), 1)
+    test.assert_true(store.remove("alice", alices))
+    test.assert_eq<int32>(store.find("alice", "").len(), 0)
+    store.close()
+}
+
+fn test_a_word_is_text_not_a_pattern() {
+    var store : notes.NoteStore = notes.NoteStore(":memory:")
+    _ = store.add("alice", "100% done")
+    _ = store.add("alice", "1000 lines")
+    test.assert_eq<int32>(store.find("alice", "100%").len(), 1)
+    test.assert_eq<int32>(store.find("alice", "_").len(), 0)
+    store.close()
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("add_and_find", test_add_and_find)
+    runner.add("owners_are_kept_apart", test_owners_are_kept_apart)
+    runner.add("a_word_is_text_not_a_pattern", test_a_word_is_text_not_a_pattern)
+    return runner.run_and_report()
+}

@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Broker - TCP Broker Server
+// ===========================================================================
+
+module broker
+
+import net
+import time
+import io
+
+export class BrokerServer {
+    var host : string
+    var port : uint16
+    var coordinator : BrokerCoordinator
+    private var is_running : bool
+    private var listener : net.TcpListener
+
+    fn init(host : string = "127.0.0.1", port : uint16 = 9092, coordinator : BrokerCoordinator) {
+        self.host = host
+        self.port = port
+        self.coordinator = coordinator
+        self.is_running = false
+    }
+
+    fn serve_one() var -> bool {
+        try {
+            var stream : net.TcpStream = self.listener.accept()
+            var session = spawn<ClientSessionActor>()
+            session.serve(mov stream, self.coordinator)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    fn start() var -> bool {
+        var addr_str : string = self.host + ":" + self.port.to_string()
+        try {
+            var saddr : struct net.addr.SocketAddr = net.parse_addr(addr_str)
+            self.listener = net.TcpListener.bind(saddr)
+            self.is_running = true
+            return true
+        } catch {
+            self.is_running = false
+            return false
+        }
+    }
+
+    fn run(sig : SignalCoordinator) var {
+        if not self.is_running {
+            if not self.start() {
+                io.println("[ERROR] Failed to bind to " + self.host + ":" + self.port.to_string())
+                return
+            }
+        }
+
+        io.println("[Broker] BrokerServer running on tcp://" + self.host + ":" + self.port.to_string())
+        while self.is_running {
+            var terminate : bool = await sig.should_terminate()
+            if terminate {
+                break
+            }
+            var ok : bool = self.serve_one()
+            if not ok {
+                break
+            }
+        }
+        self.stop()
+    }
+
+    fn stop() var {
+        self.is_running = false
+        try {
+            self.listener.close()
+        } catch {
+            // Ignore
+        }
+    }
+}

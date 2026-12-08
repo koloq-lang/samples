@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Notes - The MCP server: tools and a resource over the notes
+// ===========================================================================
+
+module notes
+
+import root
+import stdext
+import io
+import encoding.json
+import ai
+import ai.schema
+import net.oauth
+import mcp
+
+/# The scope a token needs for every request. #/
+export const SCOPE_READ : string = "notes:read"
+/# The scope the tools that change the notes need. #/
+export const SCOPE_WRITE : string = "notes:write"
+
+/#
+Whose notes a call works on: the subject of its access token, which the server
+gives the tool with its arguments; over stdio, or without OAuth, the one local
+user.
+#/
+export fn caller(args : encoding.json.JsonValue) -> string {
+    val subject : string = mcp.access_grant(args).subject()
+    if subject.len() == 0 {
+        return "local"
+    }
+    return subject
+}
+
+fn notes_json(notes : array<Note>) -> encoding.json.JsonValue {
+    var list : encoding.json.JsonValue = encoding.json.json_array()
+    for var n in notes {
+        var o : encoding.json.JsonValue = encoding.json.json_object()
+        o.set("id", encoding.json.json_int(n.id))
+        o.set("text", encoding.json.json_string(n.text))
+        list.push(o)
+    }
+    var out : encoding.json.JsonValue = encoding.json.json_object()
+    out.set("count", encoding.json.json_int(notes.len()))
+    out.set("notes", list)
+    return out
+}
+
+fn notes_schema() -> ai.schema.Schema {
+    val note : ai.schema.Schema = ai.schema.object().field("id", ai.schema.integer()).field("text", ai.schema.text())
+    return ai.schema.object().field("count", ai.schema.integer()).field("notes", ai.schema.list(note))
+}
+
+class AddNote extends ai.ToolBase {
+    private var store : NoteStore
+
+    fn init(store : NoteStore) {
+        super.init("add_note", "Adds a note to the caller's notes.",
+                   ai.schema.object().field("text", ai.schema.text("The note.")))
+        self.store = store
+    }
+
+    override fn call(args : encoding.json.JsonValue) var -> ai.ToolResult {
+        val text : string = args.get("text").as_string().trim()
+        if text.len() == 0 {
+            return ai.ToolResult.error("a note needs some text")
+        }
+        val id : int64 = self.store.add(caller(args), text)
+        return ai.ToolResult.text("note " + id.to_string() + " added")
+    }
+}
+
+class FindNotes extends ai.ToolBase {
+    private var store : NoteStore
+
+    fn init(store : NoteStore) {
+        super.init("find_notes", "Finds the caller's notes that contain a word; all of them for an empty word.",
+                   ai.schema.object().field("word", ai.schema.text("The word to look for, or an empty text.")))
+        self.set_output_schema(notes_schema())
+        self.store = store
+    }
+
+    override fn call(args : encoding.json.JsonValue) var -> ai.ToolResult {
+        return ai.ToolResult.json(notes_json(self.store.find(caller(args), args.get("word").as_string())))
+    }
+}
+
+class DeleteNote extends ai.ToolBase {
+    private var store : NoteStore
+
+    fn init(store : NoteStore) {
+        super.init("delete_note", "Deletes one of the caller's notes.",
+                   ai.schema.object().field("id", ai.schema.integer("The note's number.")))
+        self.store = store
+    }
+
+    override fn call(args : encoding.json.JsonValue) var -> ai.ToolResult {
+        val id : int64 = args.get("id").as_int()
+        if not self.store.remove(caller(args), id) {
+            return ai.ToolResult.error("no note " + id.to_string())
+        }
+        return ai.ToolResult.text("note " + id.to_string() + " deleted")
+    }
+}
+
+/# What the server is, for a client to show: the same for every caller. #/
+class About extends mcp.ResourceBase {
+    fn init() {
+        super.init("notes://about", "about", "What this server keeps, and the scopes it asks", "text/markdown")
+    }
+
+    override fn read() var -> string {
+        return "# Notes\n\nEach user's own notes. `notes:read` to look them up, `notes:write` to add or delete.\n"
+    }
+}
+
+/#
+The notes server over the database at `db_path`, not bound yet: `serve()` for
+stdio, `bind_protected` for HTTP with OAuth.
+#/
+export fn build_server(db_path : string) -> mcp.Server {
+    var store : NoteStore = NoteStore(db_path)
+    var server : mcp.Server = mcp.Server("notes", "0.1.0",
+        instructions="Keep the user's notes: add_note, find_notes (an empty word lists them all), delete_note.")
+    server.add_tool(AddNote(store))
+    server.add_tool(FindNotes(store))
+    server.add_tool(DeleteNote(store))
+    server.add_resource(About())
+    return server
+}
+
+/#
+Binds the server on HTTP, protected by OAuth 2.1: tokens of `issuer`, issued
+for `resource`; `notes:read` for every request, `notes:write` to add or delete.
+@returns The port.
+#/
+export fn bind_protected(var server : mcp.Server, addr : string, issuer : string, resource : string) -> uint16 {
+    var verifier : net.oauth.TokenVerifier = net.oauth.TokenVerifier(issuer, resource)
+    verifier.require_scope(SCOPE_READ)
+    val write : array<string> = [SCOPE_WRITE]
+    server.require_scopes("add_note", write)
+    server.require_scopes("delete_note", write)
+    val issuers : array<string> = [issuer]
+    val scopes : array<string> = [SCOPE_READ, SCOPE_WRITE]
+    return server.bind_http(addr, "/mcp", verifier, net.oauth.protected_resource_metadata(resource, issuers, scopes))
+}

@@ -1,0 +1,236 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Broker - Frame Encoder / Decoder & Stream IO
+// ===========================================================================
+
+module broker
+
+import text
+import hash
+import encoding.binary
+import net
+
+fn parse_packet_type(code : uint8) -> enum PacketType {
+    if code == 1 { return enum PacketType.CONNECT }
+    if code == 2 { return enum PacketType.CONNACK }
+    if code == 3 { return enum PacketType.PUBLISH }
+    if code == 4 { return enum PacketType.PUBACK }
+    if code == 5 { return enum PacketType.SUBSCRIBE }
+    if code == 6 { return enum PacketType.SUBACK }
+    if code == 7 { return enum PacketType.UNSUBSCRIBE }
+    if code == 8 { return enum PacketType.MESSAGE }
+    if code == 9 { return enum PacketType.ACK }
+    if code == 10 { return enum PacketType.POLL }
+    if code == 11 { return enum PacketType.PING }
+    if code == 12 { return enum PacketType.PONG }
+    if code == 15 { return enum PacketType.DISCONNECT }
+    return enum PacketType.UNKNOWN
+}
+
+export class HeaderInfo {
+    var packet_type : enum PacketType
+    var flags : uint16
+    var sequence_id : uint64
+    var topic_len : int32
+    var payload_len : int32
+    var checksum : uint32
+
+    fn init() var {
+        self.packet_type = enum PacketType.UNKNOWN
+        self.flags = 0
+        self.sequence_id = 0
+        self.topic_len = 0
+        self.payload_len = 0
+        self.checksum = 0
+    }
+}
+
+export class FrameCodec {
+    fn init() var {}
+
+    static fn encode(frame : Frame) -> array<uint8, 0> {
+        var w : encoding.binary.BinaryWriter = encoding.binary.BinaryWriter.create(encoding.binary.Endian.BIG)
+
+        // 1. Magic (4 bytes)
+        w.put_u8(MAGIC_0)
+        w.put_u8(MAGIC_1)
+        w.put_u8(MAGIC_2)
+        w.put_u8(MAGIC_3)
+
+        // 2. Protocol Version (1 byte)
+        w.put_u8(PROTOCOL_VERSION)
+
+        // 3. Packet Type (1 byte)
+        var pt_val : uint8 = cast<uint8>(frame.packet_type)
+        w.put_u8(pt_val)
+
+        // 4. Flags (2 bytes)
+        w.put_u16(frame.flags)
+
+        // 5. Sequence ID (8 bytes)
+        w.put_u64(frame.sequence_id)
+
+        // 6. Topic Length (2 bytes)
+        var t_bytes : array<uint8, 0> = frame.topic.bytes()
+        w.put_u16(cast<uint16>(t_bytes.len()))
+
+        // 7. Payload Length (4 bytes)
+        w.put_u32(cast<uint32>(frame.payload.len()))
+
+        // 8. Payload CRC32 Checksum (4 bytes)
+        var crc : uint32 = hash.crc32(frame.payload)
+        w.put_u32(crc)
+
+        // 9. Append Topic Bytes
+        var ti : int32 = 0
+        while ti < t_bytes.len() {
+            w.put_u8(t_bytes[ti])
+            ti = ti + 1
+        }
+
+        // 10. Append Payload Bytes
+        var pi : int32 = 0
+        while pi < frame.payload.len() {
+            w.put_u8(frame.payload[pi])
+            pi = pi + 1
+        }
+
+        return w._buf
+    }
+
+    static fn decode_header(data : array<uint8, 0>) -> HeaderInfo {
+        if data.len() < FIXED_HEADER_SIZE {
+            throw FrameException("Buffer too small for fixed header")
+        }
+
+        if data[0] != MAGIC_0 or data[1] != MAGIC_1 or data[2] != MAGIC_2 or data[3] != MAGIC_3 {
+            throw FrameException("Invalid magic header: not Frame")
+        }
+
+        if data[4] != PROTOCOL_VERSION {
+            throw FrameException("Unsupported protocol version")
+        }
+
+        var h : HeaderInfo = HeaderInfo()
+        h.packet_type = parse_packet_type(data[5])
+        h.flags = encoding.binary.read_u16(data, 6, encoding.binary.Endian.BIG)
+        h.sequence_id = encoding.binary.read_u64(data, 8, encoding.binary.Endian.BIG)
+        h.topic_len = cast<int32>(encoding.binary.read_u16(data, 16, encoding.binary.Endian.BIG))
+        h.payload_len = cast<int32>(encoding.binary.read_u32(data, 18, encoding.binary.Endian.BIG))
+        h.checksum = encoding.binary.read_u32(data, 22, encoding.binary.Endian.BIG)
+        return h
+    }
+
+    static fn decode(data : array<uint8, 0>) -> Frame {
+        var hdr : HeaderInfo = FrameCodec.decode_header(data)
+        var total_expected : int32 = FIXED_HEADER_SIZE + hdr.topic_len + hdr.payload_len
+        if data.len() < total_expected {
+            throw FrameException("Incomplete frame buffer")
+        }
+
+        // Extract topic
+        var sb : text.StringBuilder = text.StringBuilder()
+        var ti : int32 = 0
+        while ti < hdr.topic_len {
+            sb.append_char(cast<char>(data[FIXED_HEADER_SIZE + ti]))
+            ti = ti + 1
+        }
+        var topic_str : string = sb.to_string()
+
+        // Extract payload
+        var payload_arr : array<uint8, 0> = []
+        var p_start : int32 = FIXED_HEADER_SIZE + hdr.topic_len
+        var pi : int32 = 0
+        while pi < hdr.payload_len {
+            payload_arr.append(data[p_start + pi])
+            pi = pi + 1
+        }
+
+        // Verify CRC32 checksum
+        var computed_crc : uint32 = hash.crc32(payload_arr)
+        if computed_crc != hdr.checksum {
+            throw FrameException("CRC32 checksum mismatch: corrupted frame payload")
+        }
+
+        var f : Frame = Frame()
+        f.packet_type = hdr.packet_type
+        f.flags = hdr.flags
+        f.sequence_id = hdr.sequence_id
+        f.topic = topic_str
+        f.payload = payload_arr
+        f.checksum = hdr.checksum
+        return f
+    }
+
+    static fn read_exact(var stream : net.TcpStream, count : int32) -> array<uint8, 0> {
+        var result : array<uint8, 0> = []
+        while result.len() < count {
+            var needed : int32 = count - result.len()
+            var chunk : array<uint8, 0> = stream.read(needed)
+            if chunk.len() == 0 {
+                return result
+            }
+            var i : int32 = 0
+            while i < chunk.len() {
+                result.append(chunk[i])
+                i = i + 1
+            }
+        }
+        return result
+    }
+
+    static fn read_frame(var stream : net.TcpStream) -> Frame {
+        var hdr_bytes : array<uint8, 0> = FrameCodec.read_exact(stream, FIXED_HEADER_SIZE)
+        if hdr_bytes.len() < FIXED_HEADER_SIZE {
+            throw FrameException("Connection closed while reading header")
+        }
+        var hdr : HeaderInfo = FrameCodec.decode_header(hdr_bytes)
+
+        var body_len : int32 = hdr.topic_len + hdr.payload_len
+        var body_bytes : array<uint8, 0> = []
+        if body_len > 0 {
+            body_bytes = FrameCodec.read_exact(stream, body_len)
+            if body_bytes.len() < body_len {
+                throw FrameException("Connection closed while reading frame body")
+            }
+        }
+
+        // Combine header and body to decode
+        var full_buffer : array<uint8, 0> = []
+        var hi : int32 = 0
+        while hi < hdr_bytes.len() {
+            full_buffer.append(hdr_bytes[hi])
+            hi = hi + 1
+        }
+        var bi : int32 = 0
+        while bi < body_bytes.len() {
+            full_buffer.append(body_bytes[bi])
+            bi = bi + 1
+        }
+
+        return FrameCodec.decode(full_buffer)
+    }
+
+    static fn write_frame(var stream : net.TcpStream, frame : Frame) {
+        var bytes_to_send : array<uint8, 0> = FrameCodec.encode(frame)
+        var written : int32 = stream.write(bytes_to_send)
+        if written < bytes_to_send.len() {
+            // Write remaining if partial
+            var remaining : int32 = bytes_to_send.len() - written
+            while remaining > 0 {
+                var slice_rem : array<uint8, 0> = []
+                var ri : int32 = bytes_to_send.len() - remaining
+                while ri < bytes_to_send.len() {
+                    slice_rem.append(bytes_to_send[ri])
+                    ri = ri + 1
+                }
+                var w_part : int32 = stream.write(slice_rem)
+                if w_part <= 0 {
+                    break
+                }
+                remaining = remaining - w_part
+            }
+        }
+    }
+}

@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Notes - The notes of each user, in SQLite
+// ===========================================================================
+
+module notes
+
+import root
+import stdext
+import time
+import db
+
+/# One note of one user. #/
+export class Note {
+    var id : int64
+    var owner : string
+    var text : string
+    var created : int64
+
+    fn init(id : int64, owner : string, text : string, created : int64) {
+        self.id = id
+        self.owner = owner
+        self.text = text
+        self.created = created
+    }
+}
+
+/#
+The notes, kept in a SQLite file (`":memory:"` for a test). Every operation
+names the owner: a user never sees, nor removes, another user's notes. The
+database is opened at the first operation, so a store copied to the actor that
+serves opens its own connection there.
+#/
+export class NoteStore {
+    private var path : string
+    private var conns : array<db.Connection>
+
+    fn init(path : string) {
+        self.path = path
+        self.conns = []
+    }
+
+    private fn conn() var -> db.Connection {
+        if self.conns.len() == 0 {
+            var c : db.Connection = db.open("sqlite", self.path)
+            _ = c.exec("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, text TEXT NOT NULL, created INTEGER NOT NULL)", [])
+            _ = c.exec("CREATE INDEX IF NOT EXISTS notes_owner ON notes (owner)", [])
+            self.conns = [c]
+        }
+        return self.conns[0]
+    }
+
+    /# Adds a note. @returns Its number. #/
+    fn add(owner : string, text : string) var -> int64 {
+        var c : db.Connection = self.conn()
+        val now : int64 = time.now().since_epoch().as_nanos() / 1000000000
+        val r : struct db.ExecResult = c.exec("INSERT INTO notes (owner, text, created) VALUES (?, ?, ?)",
+                                              [db.string_val(owner), db.string_val(text), db.int_val(now)])
+        return r.last_insert_id
+    }
+
+    /# The owner's notes that contain `word` (any case); all of them for `""`. #/
+    fn find(owner : string, word : string) var -> array<Note> {
+        var c : db.Connection = self.conn()
+        var rows : db.Rows = c.query("SELECT id, owner, text, created FROM notes WHERE owner = ? AND (? = '' OR instr(lower(text), lower(?)) > 0) ORDER BY id",
+                                     [db.string_val(owner), db.string_val(word), db.string_val(word)])
+        var out : array<Note> = []
+        while rows.next() {
+            out.append(Note(rows.get_int("id"), rows.get_string("owner"), rows.get_string("text"), rows.get_int("created")))
+        }
+        rows.close()
+        return out
+    }
+
+    /# Removes a note of the owner. @returns `false` when the owner has no such note. #/
+    fn remove(owner : string, id : int64) var -> bool {
+        var c : db.Connection = self.conn()
+        val r : struct db.ExecResult = c.exec("DELETE FROM notes WHERE owner = ? AND id = ?", [db.string_val(owner), db.int_val(id)])
+        return r.rows_affected > 0
+    }
+
+    /# Closes the database. #/
+    fn close() var {
+        if self.conns.len() > 0 {
+            self.conns[0].close()
+            self.conns = []
+        }
+    }
+}

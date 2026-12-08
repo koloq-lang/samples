@@ -1,0 +1,9 @@
+[workspace]
+members = [
+    "Money",
+    "Vault",
+    "Monitor",
+    "Probe",
+    "Broker",
+    "Notes",
+]

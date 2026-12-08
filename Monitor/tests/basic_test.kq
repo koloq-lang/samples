@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Basic Unit Tests - Module monitor
+// ===========================================================================
+
+program basic_test
+
+import test
+import cli
+import monitor
+
+fn test_cli_builder() {
+    var p : cli.Parser = monitor.build_cli()
+    test.assert_true(p.help_text().contains("monitor"))
+    test.assert_true(p.help_text().contains("serve"))
+    test.assert_true(p.help_text().contains("top"))
+    test.assert_true(p.help_text().contains("snapshot"))
+    test.assert_true(p.help_text().contains("test-run"))
+}
+
+fn test_terminal_gauge_bar() {
+    var bar0 : string = monitor.TerminalUI.make_gauge_bar(0.0, 10)
+    test.assert_true(bar0.contains("["))
+    test.assert_true(bar0.contains("]"))
+
+    var bar50 : string = monitor.TerminalUI.make_gauge_bar(50.0, 10)
+    test.assert_true(bar50.contains("|||||"))
+
+    var bar100 : string = monitor.TerminalUI.make_gauge_bar(100.0, 10)
+    test.assert_true(bar100.contains("||||||||||"))
+}
+
+fn test_terminal_format_helpers() {
+    var b_str : string = monitor.TerminalUI.format_bytes(1073741824)
+    test.assert_true(b_str.contains("1"))
+    test.assert_true(b_str.contains("GiB"))
+
+    var u_str : string = monitor.TerminalUI.format_uptime(3665)
+    test.assert_true(u_str.contains("1h"))
+    test.assert_true(u_str.contains("1m"))
+}
+
+fn test_terminal_render_dashboard() {
+    var host : monitor.HostInfo = monitor.HostInfo("test-host", "darwin", cast<int32>(8), 16000000000, "alice", "/home/alice", 100, 4096)
+    var cpu : monitor.CpuSnapshot = monitor.CpuSnapshot(cast<int32>(8), 25.5)
+    var mem : monitor.MemorySnapshot = monitor.MemorySnapshot(16000000000, 8000000000, 8000000000, 50.0)
+    var d : monitor.DiskSnapshot = monitor.DiskSnapshot("/", 500000000000, 200000000000, 300000000000, 40.0)
+    var p : monitor.ProcessEntry = monitor.ProcessEntry(101, 1, "alice", 14.5, 3.2, "koloq-server")
+    var frame : monitor.TelemetryFrame = monitor.TelemetryFrame("2026-10-16T16:00:00Z", 7200, cpu, mem, [d], [p], ["CPU High"])
+
+    var rendered : string = monitor.TerminalUI.render_dashboard(frame, host, 5)
+    test.assert_true(rendered.contains("Monitor"))
+    test.assert_true(rendered.contains("test-host"))
+    test.assert_true(rendered.contains("CPU Usage"))
+    test.assert_true(rendered.contains("RAM Usage"))
+    test.assert_true(rendered.contains("Disk (/)"))
+    test.assert_true(rendered.contains("Top Processes"))
+    test.assert_true(rendered.contains("101"))
+    test.assert_true(rendered.contains("koloq-server"))
+    test.assert_true(rendered.contains("CPU High"))
+}
+
+fn test_terminal_render_dashboard_light() {
+    var host : monitor.HostInfo = monitor.HostInfo("light-host", "darwin", cast<int32>(8), 16000000000, "alice", "/home/alice", 100, 4096)
+    var cpu : monitor.CpuSnapshot = monitor.CpuSnapshot(cast<int32>(8), 78.5)
+    var mem : monitor.MemorySnapshot = monitor.MemorySnapshot(16000000000, 8000000000, 8000000000, 50.0)
+    var d : monitor.DiskSnapshot = monitor.DiskSnapshot("/", 500000000000, 200000000000, 300000000000, 40.0)
+    var p : monitor.ProcessEntry = monitor.ProcessEntry(202, 1, "alice", 65.0, 3.2, "editor")
+    var frame : monitor.TelemetryFrame = monitor.TelemetryFrame("2026-10-16T16:00:00Z", 7200, cpu, mem, [d], [p], ["RAM Alert"])
+
+    var rendered : string = monitor.TerminalUI.render_dashboard(frame, host, 5, true)
+    test.assert_true(rendered.contains("Monitor"))
+    test.assert_true(rendered.contains("light-host"))
+    test.assert_true(rendered.contains("CPU Usage"))
+    test.assert_true(rendered.contains("202"))
+    test.assert_true(rendered.contains("editor"))
+    test.assert_true(rendered.contains("RAM Alert"))
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("cli_builder", test_cli_builder)
+    runner.add("terminal_gauge_bar", test_terminal_gauge_bar)
+    runner.add("terminal_format_helpers", test_terminal_format_helpers)
+    runner.add("terminal_render_dashboard", test_terminal_render_dashboard)
+    runner.add("terminal_render_dashboard_light", test_terminal_render_dashboard_light)
+    return runner.run_and_report()
+}

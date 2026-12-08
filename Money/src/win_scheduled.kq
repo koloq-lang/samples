@@ -1,0 +1,382 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Scheduled transactions window
+// ===========================================================================
+
+program money
+
+import tui
+import term
+
+class ScheduledItem {
+    var id : string
+    var next_date : string
+    var frequency : string
+    var payee : string
+    var account_name : string
+    var amount : string
+    var is_due : bool
+
+    fn init(id : string, next_date : string, frequency : string, payee : string, account_name : string, amount : string, is_due : bool) var {
+        self.id = id
+        self.next_date = next_date
+        self.frequency = frequency
+        self.payee = payee
+        self.account_name = account_name
+        self.amount = amount
+        self.is_due = is_due
+    }
+}
+
+class ScheduledView extends tui.Widget {
+    var desk : tui.Desktop
+    var wallet : WalletDocument
+    var i18n : I18n
+    var has_context : bool = false
+    var table : tui.Table
+    var items : array<ScheduledItem, 0>
+    var title : string
+
+    fn init() var {
+        super.init(true)
+        self.title = "Scheduled Transactions"
+
+        var headers : array<string, 0> = ["Next Due", "Frequency", "Payee / Description", "Account", "Amount", "Status"]
+        var widths : array<tui.Constraint, 0> = [
+            tui.Constraint.fixed(12),
+            tui.Constraint.fixed(15),
+            tui.Constraint.fill(1),
+            tui.Constraint.fixed(18),
+            tui.Constraint.fixed(14),
+            tui.Constraint.fixed(12)
+        ]
+
+        self.table = tui.Table(headers, widths)
+        self.table.set_column_alignment(0, tui.Alignment.CENTER)
+        self.table.set_column_alignment(1, tui.Alignment.LEFT)
+        self.table.set_column_alignment(2, tui.Alignment.LEFT)
+        self.table.set_column_alignment(3, tui.Alignment.LEFT)
+        self.table.set_column_alignment(4, tui.Alignment.RIGHT)
+        self.table.set_column_alignment(5, tui.Alignment.CENTER)
+        self.table.set_column_separator("│")
+
+        var sel_st : tui.Style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        self.table.set_selected_style(sel_st)
+        self.table.set_sort(0, true) // Default sort: due date, ascending
+    }
+
+    fn load_from_wallet(wallet : WalletDocument) var {
+        self.wallet = wallet
+        self.items = []
+        var today_str : string = "2026-10-13"
+        var i : int32 = 0
+        while i < wallet.scheduled_transactions.len() {
+            var st : ScheduledTransaction = wallet.scheduled_transactions[i]
+            var freq : string = "Monthly"
+            if not self.has_context {
+                if st.recurrence_type == "QUARTERLY" { freq = "Quarterly" }
+                else if st.recurrence_type == "ANNUAL" { freq = "Annual" }
+                else if st.recurrence_interval > 1 { freq = "{st.recurrence_interval} months" }
+            } else {
+                freq = self.i18n.t("freq.monthly")
+                if st.recurrence_type == "QUARTERLY" { freq = self.i18n.t("freq.quarterly") }
+                else if st.recurrence_type == "ANNUAL" { freq = self.i18n.t("freq.annual") }
+                else if st.recurrence_interval > 1 { freq = "{st.recurrence_interval} " + self.i18n.t("freq.months") }
+            }
+
+            var acc : Account = wallet.get_account_by_id(st.account_id)
+            var acc_name : string = acc.name
+            if acc_name.len() == 0 { acc_name = st.account_id }
+
+            var amt_str : string = self.i18n.format_currency(st.amount, acc.currency)
+            var is_due : bool = (st.next_due_date.len() > 0 and st.next_due_date <= today_str)
+
+            self.items.append(ScheduledItem(st.id, st.next_due_date, freq, st.payee, acc_name, amt_str, is_due))
+            i = i + 1
+        }
+
+        self.refresh_table_rows()
+    }
+
+    fn refresh_table_rows() var {
+        var saved_idx : int32 = self.table.selected_index
+        self.table.clear()
+        var i : int32 = 0
+        while i < self.items.len() {
+            var item : ScheduledItem = self.items[i]
+            var status_str : string = "OK"
+            if item.is_due {
+                var due_word : string = "Due"
+                if self.has_context { due_word = self.i18n.t("status.due_alert") }
+                status_str = "[!] " + due_word
+            }
+            var row : array<string, 0> = [item.next_date, item.frequency, item.payee, item.account_name, item.amount, status_str]
+            self.table.add_row_with_tag(row, item.id)
+            i = i + 1
+        }
+        self.table.set_selected_index(saved_idx)
+        self.is_dirty = true
+    }
+
+    fn update_headers(i18n : I18n) var {
+        var headers : array<string, 0> = [
+            i18n.t("th.due_date"),
+            i18n.t("th.frequency"),
+            i18n.t("th.payee"),
+            i18n.t("th.account"),
+            i18n.t("th.amount"),
+            i18n.t("th.status")
+        ]
+        self.table.set_headers(headers)
+        if self.has_context {
+            self.refresh_table_rows()
+        }
+        self.is_dirty = true
+    }
+
+    fn open_new_dialog() var {
+        if not self.has_context { return }
+        var dlg : ScheduledDialogWindow = ScheduledDialogWindow.create(
+            self.desk,
+            self.wallet,
+            self.i18n,
+            true,
+            ScheduledTransaction("", "", "", "", "", 0.0, "EXPENSE", "2026-11-01", "MONTHLY", 1, 1, "2026-11-01", "", false)
+        )
+        self.desk.add_window(dlg.win)
+        self.desk.bring_to_front(dlg.win)
+    }
+
+    fn open_edit_dialog() var {
+        if not self.has_context { return }
+        var sel_id : string = self.table.get_selected_tag()
+        if sel_id.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.items.len() {
+            sel_id = self.items[self.table.selected_index].id
+        }
+        if sel_id.len() > 0 {
+            var st : ScheduledTransaction = self.wallet.get_scheduled_transaction_by_id(sel_id)
+            if st.id.len() > 0 {
+                var dlg : ScheduledDialogWindow = ScheduledDialogWindow.create(
+                    self.desk,
+                    self.wallet,
+                    self.i18n,
+                    false,
+                    st
+                )
+                self.desk.add_window(dlg.win)
+                self.desk.bring_to_front(dlg.win)
+            }
+        }
+    }
+
+    fn trigger_delete() var {
+        if not self.has_context { return }
+        var sel_id : string = self.table.get_selected_tag()
+        if sel_id.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.items.len() {
+            sel_id = self.items[self.table.selected_index].id
+        }
+        if sel_id.len() > 0 {
+            var st : ScheduledTransaction = self.wallet.get_scheduled_transaction_by_id(sel_id)
+            var acc : Account = self.wallet.get_account_by_id(st.account_id)
+            var curr : string = acc.currency
+            if curr.len() == 0 { curr = "EUR" }
+            var confirm_dlg : ConfirmDeleteScheduledDialogWindow = ConfirmDeleteScheduledDialogWindow.create(
+                self.desk,
+                self.wallet,
+                self.i18n,
+                st.id,
+                st.payee + " (" + self.i18n.format_currency(st.amount, curr) + ")"
+            )
+            self.desk.add_window(confirm_dlg.win)
+            self.desk.bring_to_front(confirm_dlg.win)
+        }
+    }
+
+    fn post_selected() var {
+        if not self.has_context { return }
+        var sel_id : string = self.table.get_selected_tag()
+        if sel_id.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.items.len() {
+            sel_id = self.items[self.table.selected_index].id
+        }
+        if sel_id.len() > 0 {
+            var item_payee : string = sel_id
+            var item_amount : string = ""
+            var pi : int32 = 0
+            while pi < self.items.len() {
+                if self.items[pi].id == sel_id {
+                    item_payee = self.items[pi].payee
+                    item_amount = self.items[pi].amount
+                    break
+                }
+                pi = pi + 1
+            }
+            var success : bool = self.wallet.post_scheduled_transaction(sel_id)
+            if success {
+                DesktopActions.scheduled_changed = true
+                DesktopActions.transactions_changed = true
+                DesktopActions.accounts_changed = true
+                self.load_from_wallet(self.wallet)
+
+                var msg_title : string = self.i18n.t("dialog.sch.posted.title")
+                var msg_text : string = self.i18n.t("dialog.sch.posted.msg") + "\n\n" + item_payee + " : " + item_amount
+                var info_dlg : MessageDialogWindow = MessageDialogWindow.create(self.desk, msg_title, msg_text)
+                self.desk.add_window(info_dlg.win)
+                self.desk.bring_to_front(info_dlg.win)
+            }
+        }
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+
+        if DesktopActions.scheduled_changed {
+            DesktopActions.scheduled_changed = false
+            if self.has_context {
+                self.load_from_wallet(self.wallet)
+            }
+        }
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var title_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var hotkey_bracket_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+
+        // 1. Fill the background
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 1
+        var max_w : int32 = area.width - 2
+        if max_w <= 0 { return }
+
+        // 2. Title
+        buf.set_string(start_x, area.y, "=== " + self.title + " ===", title_style, max_w)
+
+        // 3. Standard tui.Table
+        var table_rect : tui.Rect = tui.Rect(start_x, area.y + 2, max_w, area.height - 4)
+        if table_rect.height > 0 and table_rect.width > 0 {
+            self.table.render(table_rect, buf)
+        }
+
+        // 4. Command bar, adapted to the width
+        if area.height >= 3 {
+            var cmd_y : int32 = area.y + area.height - 1
+            var end_x : int32 = area.x + area.width - 1
+            var cur_c : int32 = start_x
+
+            // [+] Schedule
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[+]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_ins : string = " Schedule  "
+                if self.has_context { lbl_ins = " " + self.i18n.t("cmd.schedule") + "  " }
+                if max_w < 50 { lbl_ins = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_ins, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_ins.len()
+            }
+
+            // [M] Edit
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[M]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_m : string = " Edit  "
+                if self.has_context { lbl_m = " " + self.i18n.t("cmd.edit") + "  " }
+                if max_w < 50 { lbl_m = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_m, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_m.len()
+            }
+
+            // [P] Post
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[P]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_p : string = " Post  "
+                if self.has_context { lbl_p = " " + self.i18n.t("cmd.post") + "  " }
+                if max_w < 50 { lbl_p = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_p, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_p.len()
+            }
+
+            // [Del] Delete
+            var k_del : string = "[Del]"
+            if self.has_context { k_del = self.i18n.t("cmd.key_del") }
+            if cur_c + k_del.len() <= end_x {
+                buf.set_string(cur_c, cmd_y, k_del, hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + k_del.len()
+                var lbl_del : string = " Delete  "
+                if self.has_context { lbl_del = " " + self.i18n.t("cmd.delete") + "  " }
+                if max_w < 50 { lbl_del = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_del, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_del.len()
+            }
+        }
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if (ev.key == term.Key.CHAR and (ev.ch == '+' or ev.ch == 'n' or ev.ch == 'N' or ev.ch == 'a' or ev.ch == 'A')) or ev.key == term.Key.INSERT {
+                self.open_new_dialog()
+                return true
+            } else if ev.ch == 'm' or ev.ch == 'M' {
+                self.open_edit_dialog()
+                return true
+            } else if ev.key == term.Key.ENTER or ev.ch == 'p' or ev.ch == 'P' {
+                self.post_selected()
+                return true
+            } else if ev.key == term.Key.DELETE or (ev.key == term.Key.CHAR and (ev.ch == 's' or ev.ch == 'S')) {
+                self.trigger_delete()
+                return true
+            }
+        }
+
+        if self.table.handle_event(ev) {
+            if self.table.is_activated {
+                self.table.is_activated = false
+                self.open_edit_dialog()
+            }
+            self.is_dirty = true
+            return true
+        }
+
+        return false
+    }
+}
+
+class ScheduledWindow {
+    var win : tui.Window
+    var view : ScheduledView
+
+    fn init() var {
+        self.win = tui.Window("", tui.Rect(2, 2, 88, 18))
+        self.view = ScheduledView()
+        self.win.set_content(cast<tui.Widget>(self.view))
+    }
+
+    fn set_context(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n) var {
+        self.view.desk = desk
+        self.view.wallet = wallet
+        self.view.i18n = i18n
+        self.view.has_context = true
+    }
+
+    fn load_from_wallet(wallet : WalletDocument) var {
+        self.view.load_from_wallet(wallet)
+    }
+
+    fn update_text(i18n : I18n) var {
+        self.view.i18n = i18n
+        self.win.title = i18n.t("win.scheduled.title")
+        self.view.title = i18n.t("win.scheduled.title")
+        self.view.update_headers(i18n)
+        if self.view.has_context {
+            self.view.load_from_wallet(self.view.wallet)
+        }
+        self.view.is_dirty = true
+    }
+
+    static fn create(i18n : I18n) -> ScheduledWindow {
+        var w : ScheduledWindow = ScheduledWindow()
+        w.update_text(i18n)
+        return w
+    }
+}

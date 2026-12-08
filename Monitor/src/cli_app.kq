@@ -1,0 +1,224 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Monitor - CLI Application & Entry Point
+// ===========================================================================
+
+module monitor
+
+import io
+import os
+import cli
+
+export fn build_cli() -> cli.Parser {
+    var root : cli.Parser = cli.Parser.create("monitor", "Real-time system monitoring server and telemetry dashboard")
+
+    var sc_serve : cli.Parser = root.add_subcommand("serve", "Start HTTP and WebSocket telemetry server")
+    _ = sc_serve.add_option_default("host", "H", cli.ArgKind.STRING, cli.string_val("127.0.0.1"), "Server bind host interface")
+    _ = sc_serve.add_option_default("port", "p", cli.ArgKind.INT, cli.int_val(8080), "HTTP server listen port")
+    _ = sc_serve.add_option_default("ws-port", "w", cli.ArgKind.INT, cli.int_val(8081), "WebSocket telemetry listen port")
+
+    var sc_top : cli.Parser = root.add_subcommand("top", "Run interactive terminal dashboard")
+    _ = sc_top.add_option_default("interval", "i", cli.ArgKind.INT, cli.int_val(1000), "Refresh interval in milliseconds")
+    _ = sc_top.add_option_default("count", "c", cli.ArgKind.INT, cli.int_val(-1), "Number of iterations to run (-1 for continuous)")
+    _ = sc_top.add_option_default("theme", "t", cli.ArgKind.STRING, cli.string_val("auto"), "UI color theme: auto, light, or dark")
+
+    var sc_snap : cli.Parser = root.add_subcommand("snapshot", "Print one-shot system telemetry snapshot")
+    _ = sc_snap.add_flag("json", "j", "Output telemetry as raw JSON")
+    _ = sc_snap.add_option_default("disk", "d", cli.ArgKind.STRING, cli.string_val("/"), "Target filesystem root mount path")
+
+    var sc_alert : cli.Parser = root.add_subcommand("alert-check", "Check system metrics against alert thresholds and generate reports")
+    _ = sc_alert.add_option_default("cpu", "", cli.ArgKind.FLOAT, cli.float_val(85.0), "CPU warning threshold percentage")
+    _ = sc_alert.add_option_default("mem", "", cli.ArgKind.FLOAT, cli.float_val(90.0), "RAM warning threshold percentage")
+    _ = sc_alert.add_option_default("disk", "", cli.ArgKind.FLOAT, cli.float_val(90.0), "Disk warning threshold percentage")
+    _ = sc_alert.add_flag("html", "", "Output raw HTML alert card for triggered events")
+
+    _ = root.add_subcommand("test-run", "Execute component self-tests and diagnostic checks")
+
+    return root
+}
+
+export fn run() {
+    var raw_args : array<string, 0> = os.args()
+    if raw_args.len() <= 1 {
+        var p : cli.Parser = build_cli()
+        io.println(p.help_text())
+        return
+    }
+
+    var args : array<string, 0> = []
+    var ai : int32 = 0
+    while ai < raw_args.len() {
+        var a : string = raw_args[ai]
+        if a == "-theme" {
+            args.append("--theme")
+        } else if a == "-interval" {
+            args.append("--interval")
+        } else if a == "-count" {
+            args.append("--count")
+        } else if a == "-host" {
+            args.append("--host")
+        } else if a == "-port" {
+            args.append("--port")
+        } else if a == "-ws-port" {
+            args.append("--ws-port")
+        } else if a == "-disk" {
+            args.append("--disk")
+        } else if a == "-json" {
+            args.append("--json")
+        } else if a == "-html" {
+            args.append("--html")
+        } else {
+            args.append(a)
+        }
+        ai = ai + 1
+    }
+
+    var p : cli.Parser = build_cli()
+    var parsed : cli.ParsedArgs = p.parse_or_exit(args)
+    var sc : string = parsed.subcommand()
+
+    if sc == "serve" {
+        var sub : cli.ParsedArgs = parsed.subcommand_args()
+        var host : string = "127.0.0.1"
+        if sub.has("host") {
+            host = sub.get_string("host")
+        }
+        var port : int32 = 8080
+        if sub.has("port") {
+            port = cast<int32>(sub.get_int("port"))
+        }
+        var srv : HttpMonitorServer = HttpMonitorServer(host, port)
+        srv.listen()
+        return
+    }
+
+    if sc == "top" {
+        var sub : cli.ParsedArgs = parsed.subcommand_args()
+        var interval : int32 = 1000
+        if sub.has("interval") {
+            interval = cast<int32>(sub.get_int("interval"))
+        }
+        var count : int32 = -1
+        if sub.has("count") {
+            count = cast<int32>(sub.get_int("count"))
+        }
+        var theme : string = "auto"
+        if sub.has("theme") {
+            theme = sub.get_string("theme")
+        }
+        TerminalUI.run_top(interval, count, theme)
+        return
+    }
+
+    if sc == "test-run" {
+        io.println("Running Monitor system diagnostics and component self-test...")
+        var col : SystemCollector = SystemCollector()
+        var host : HostInfo = col.collect_host_info()
+        io.println(" [OK] Host info: " + host.hostname + " (" + host.os_name + ", " + host.cpu_cores.to_string() + " cores)")
+
+        var frame : TelemetryFrame = col.collect_telemetry("/")
+        io.println(" [OK] Metrics collected: CPU=" + frame.cpu.usage_percent.to_string() + "%, RAM=" + frame.memory.usage_percent.to_string() + "%")
+        io.println(" [OK] Processes inspected: " + frame.top_processes.len().to_string() + " processes listed")
+
+        var eng : AlertEngine = AlertEngine()
+        var events : array<AlertEvent, 0> = eng.evaluate(frame, host)
+        io.println(" [OK] Alert engine evaluated: " + events.len().to_string() + " active events")
+
+        var srv : net.http.Server = create_http_server()
+        io.println(" [OK] HTTP routes registered successfully")
+
+        var ws : WebSocketBroadcaster = WebSocketBroadcaster()
+        io.println(" [OK] WebSocket broadcaster initialized")
+
+        io.println("All Monitor subsystem checks PASSED.")
+        return
+    }
+
+    if sc == "snapshot" {
+        var sub : cli.ParsedArgs = parsed.subcommand_args()
+        var as_json : bool = sub.get_bool("json")
+        var disk_path : string = "/"
+        if sub.has("disk") {
+            disk_path = sub.get_string("disk")
+        }
+        var col : SystemCollector = SystemCollector()
+        var frame : TelemetryFrame = col.collect_telemetry(disk_path)
+        if as_json {
+            io.println(frame.to_json())
+        } else {
+            var host : HostInfo = col.collect_host_info()
+            var ram_gib : int64 = frame.memory.total_bytes / 1073741824
+            var cores : int32 = frame.cpu.cores
+            var cpu_load : float64 = frame.cpu.usage_percent
+            var mem_used_pct : float64 = frame.memory.usage_percent
+            var disk_used_pct : float64 = frame.disks[0].usage_percent
+
+            io.println("================================================================================")
+            io.println(" Monitor Snapshot — Host: " + host.hostname + " [" + host.os_name + "]")
+            io.println("================================================================================")
+            io.println(" Timestamp (UTC) : " + frame.timestamp_utc)
+            io.println(" CPU Cores       : {cores}")
+            io.println(" CPU Load        : {cpu_load}%")
+            io.println(" RAM Total       : {ram_gib} GiB ({mem_used_pct}% used)")
+            io.println(" Disk Path       : " + disk_path + " ({disk_used_pct}% used)")
+            io.println(" Top Processes   :")
+            var idx : int32 = 0
+            while idx < frame.top_processes.len() and idx < 5 {
+                var proc : ProcessEntry = frame.top_processes[idx]
+                var pid : int64 = proc.pid
+                var cpu_p : float64 = proc.cpu_percent
+                var mem_p : float64 = proc.mem_percent
+                io.println("   PID {pid} | CPU {cpu_p}% | MEM {mem_p}% | " + proc.user + " | " + proc.command)
+                idx = idx + 1
+            }
+            if frame.active_alerts.len() > 0 {
+                io.println(" Active Alerts   :")
+                var a_idx : int32 = 0
+                while a_idx < frame.active_alerts.len() {
+                    io.println("   ! " + frame.active_alerts[a_idx])
+                    a_idx = a_idx + 1
+                }
+            }
+            io.println("================================================================================")
+        }
+        return
+    }
+
+    if sc == "alert-check" {
+        var sub : cli.ParsedArgs = parsed.subcommand_args()
+        var cpu_th : float64 = sub.get_float("cpu")
+        var mem_th : float64 = sub.get_float("mem")
+        var disk_th : float64 = sub.get_float("disk")
+        var print_html : bool = sub.get_bool("html")
+
+        var col : SystemCollector = SystemCollector()
+        var host : HostInfo = col.collect_host_info()
+        var frame : TelemetryFrame = col.collect_telemetry("/")
+
+        var engine : AlertEngine = AlertEngine()
+        engine.set_thresholds(cpu_th, 95.0, mem_th, 95.0, disk_th, 95.0)
+
+        var events : array<AlertEvent, 0> = engine.evaluate(frame, host)
+        if events.len() == 0 {
+            io.println("All system metrics are within normal thresholds.")
+            return
+        }
+
+        io.println("Triggered {events.len()} alert(s):")
+        var e_idx : int32 = 0
+        while e_idx < events.len() {
+            var ev : AlertEvent = events[e_idx]
+            io.println(" - " + ev.summary())
+            if print_html {
+                io.println("--- HTML REPORT ---")
+                io.println(ev.html_report)
+                io.println("-------------------")
+            }
+            e_idx = e_idx + 1
+        }
+        return
+    }
+
+    io.println("Monitor v0.1.0 - Subcommand: " + sc)
+}

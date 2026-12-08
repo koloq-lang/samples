@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Probe - CLI Unit Tests
+// ===========================================================================
+
+program cli_test
+
+import test
+import cli
+import term
+import probe
+
+fn test_cli_parser_builder() {
+    var p : cli.Parser = probe.build_cli()
+    var help : string = p.help_text()
+    test.assert_true(help.contains("probe"))
+    test.assert_true(help.contains("req"))
+    test.assert_true(help.contains("bench"))
+    test.assert_true(help.contains("cert"))
+    test.assert_true(help.contains("test-run"))
+}
+
+fn test_theme_resolution() {
+    test.assert_true(probe.resolve_is_light("light"))
+    test.assert_false(probe.resolve_is_light("dark"))
+    test.assert_eq<bool>(probe.resolve_is_light("auto"), term.is_light_background())
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("cli_parser_builder", test_cli_parser_builder)
+    runner.add("theme_resolution", test_theme_resolution)
+    return runner.run_and_report()
+}

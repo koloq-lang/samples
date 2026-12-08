@@ -1,0 +1,404 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Monitor - Terminal Console Dashboard
+// ===========================================================================
+
+module monitor
+
+import tui
+import term
+import time
+import text
+import io
+
+export class TerminalUI {
+    fn init() {}
+
+    static fn make_gauge_bar(pct : float64, bar_width : int32 = 24) -> string {
+        var clamped : float64 = pct
+        if clamped < 0.0 {
+            clamped = 0.0
+        }
+        if clamped > 100.0 {
+            clamped = 100.0
+        }
+        var filled_count : int32 = cast<int32>((clamped / 100.0) * cast<float64>(bar_width))
+        if filled_count > bar_width {
+            filled_count = bar_width
+        }
+        var empty_count : int32 = bar_width - filled_count
+
+        var bar_chars : string = ""
+        var i : int32 = 0
+        while i < filled_count {
+            bar_chars = bar_chars + "|"
+            i = i + 1
+        }
+        var j : int32 = 0
+        while j < empty_count {
+            bar_chars = bar_chars + " "
+            j = j + 1
+        }
+
+        var res : string = "[" + bar_chars + "]"
+        if term.is_color_enabled() {
+            if pct >= 90.0 {
+                return term.red(res)
+            }
+            if pct >= 80.0 {
+                return term.yellow(res)
+            }
+            return term.cyan(res)
+        }
+        return res
+    }
+
+    static fn format_bytes(bytes : int64) -> string {
+        var gib : float64 = cast<float64>(bytes) / 1073741824.0
+        var s : string = gib.to_string()
+        if s.len() > 5 {
+            s = s.substring(0, 5)
+        }
+        return s + " GiB"
+    }
+
+    static fn format_uptime(seconds : int64) -> string {
+        var d : int64 = seconds / 86400
+        var h : int64 = (seconds % 86400) / 3600
+        var m : int64 = (seconds % 3600) / 60
+        var s : int64 = seconds % 60
+        if d > 0 {
+            return d.to_string() + "d " + h.to_string() + "h " + m.to_string() + "m"
+        }
+        if h > 0 {
+            return h.to_string() + "h " + m.to_string() + "m " + s.to_string() + "s"
+        }
+        return m.to_string() + "m " + s.to_string() + "s"
+    }
+
+    static fn render_to_buffer(var buf : tui.Buffer, frame : TelemetryFrame, host : HostInfo, max_procs : int32 = 10, width : int32 = -1, height : int32 = -1, is_light : bool = false) {
+        var w : int32 = width
+        if w <= 0 {
+            w = buf.width
+        }
+        var h : int32 = height
+        if h <= 0 {
+            h = buf.height
+        }
+        if w < 50 {
+            w = 50
+        }
+        if h < 16 {
+            h = 16
+        }
+
+        // Color palettes configured for contrast
+        var border_st : tui.Style = tui.Style(tui.Color.cyan(), tui.Color.default_color())
+        var title_st : tui.Style = tui.Style(tui.Color.white(), tui.Color.default_color()).bold()
+        var host_st : tui.Style = tui.Style(tui.Color.cyan(), tui.Color.default_color())
+        var section_st : tui.Style = tui.Style(tui.Color.cyan(), tui.Color.default_color()).bold()
+        var th_st : tui.Style = tui.Style(tui.Color.white(), tui.Color.default_color()).bold()
+        var proc_st : tui.Style = tui.Style(tui.Color.white(), tui.Color.default_color())
+        var warn_st : tui.Style = tui.Style(tui.Color.yellow(), tui.Color.default_color()).bold()
+        var alert_st : tui.Style = tui.Style(tui.Color.red(), tui.Color.default_color()).bold()
+        var dim_st : tui.Style = tui.Style(tui.Color.light_gray(), tui.Color.default_color())
+        var uptime_st : tui.Style = tui.Style(tui.Color.cyan(), tui.Color.default_color())
+        var ok_col : tui.Color = tui.Color.green()
+        var warn_col : tui.Color = tui.Color.yellow()
+        var crit_col : tui.Color = tui.Color.red()
+
+        if is_light {
+            border_st = tui.Style(tui.Color.blue(), tui.Color.default_color())
+            title_st = tui.Style(tui.Color.blue(), tui.Color.default_color()).bold()
+            host_st = tui.Style(tui.Color.blue(), tui.Color.default_color())
+            section_st = tui.Style(tui.Color.blue(), tui.Color.default_color()).bold()
+            th_st = tui.Style(tui.Color.black(), tui.Color.default_color()).bold()
+            proc_st = tui.Style(tui.Color.black(), tui.Color.default_color())
+            warn_st = tui.Style(tui.Color.indexed(166), tui.Color.default_color()).bold()
+            alert_st = tui.Style(tui.Color.red(), tui.Color.default_color()).bold()
+            dim_st = tui.Style(tui.Color.indexed(240), tui.Color.default_color())
+            uptime_st = tui.Style(tui.Color.blue(), tui.Color.default_color())
+            ok_col = tui.Color.dark_green()
+            warn_col = tui.Color.indexed(166)
+            crit_col = tui.Color.red()
+        }
+
+        buf.draw_box(tui.Rect(0, 0, w, h), enum term.BorderStyle.ROUNDED, border_st)
+
+        // Header line
+        buf.set_string(2, 1, "Monitor — System Telemetry Dashboard", title_st)
+
+        var host_str : string = "Host: " + host.hostname + " [" + host.os_name + "]"
+        var host_x : int32 = w - host_str.len() - 3
+        if host_x > 42 {
+            buf.set_string(host_x, 1, host_str, host_st)
+        }
+
+        // Top separator
+        buf.set(0, 2, '├', border_st)
+        buf.set(w - 1, 2, '┤', border_st)
+        var sx : int32 = 1
+        while sx < w - 1 {
+            buf.set(sx, 2, '─', border_st)
+            sx = sx + 1
+        }
+
+        // CPU gauge
+        buf.set_string(2, 3, "CPU Usage", th_st)
+        var cpu_pb : tui.ProgressBar = tui.ProgressBar(frame.cpu.usage_percent / 100.0)
+        cpu_pb.show_percentage = false
+        if frame.cpu.usage_percent >= 90.0 {
+            cpu_pb.fill_style.bg = crit_col
+        } else if frame.cpu.usage_percent >= 75.0 {
+            cpu_pb.fill_style.bg = warn_col
+        } else {
+            cpu_pb.fill_style.bg = ok_col
+        }
+        cpu_pb.render(tui.Rect(14, 3, 22, 1), buf)
+        var cpu_pct_s : string = frame.cpu.usage_percent.to_string()
+        if cpu_pct_s.len() > 4 {
+            cpu_pct_s = cpu_pct_s.substring(0, 4)
+        }
+        buf.set_string(38, 3, cpu_pct_s + "% (" + frame.cpu.cores.to_string() + " Cores)", proc_st)
+
+        // RAM gauge
+        buf.set_string(2, 4, "RAM Usage", th_st)
+        var mem_pb : tui.ProgressBar = tui.ProgressBar(frame.memory.usage_percent / 100.0)
+        mem_pb.show_percentage = false
+        if frame.memory.usage_percent >= 90.0 {
+            mem_pb.fill_style.bg = crit_col
+        } else if frame.memory.usage_percent >= 80.0 {
+            mem_pb.fill_style.bg = warn_col
+        } else {
+            mem_pb.fill_style.bg = ok_col
+        }
+        mem_pb.render(tui.Rect(14, 4, 22, 1), buf)
+        var mem_pct_s : string = frame.memory.usage_percent.to_string()
+        if mem_pct_s.len() > 4 {
+            mem_pct_s = mem_pct_s.substring(0, 4)
+        }
+        var ram_details : string = mem_pct_s + "% (" + TerminalUI.format_bytes(frame.memory.used_bytes) + " / " + TerminalUI.format_bytes(frame.memory.total_bytes) + ")"
+        buf.set_string(38, 4, ram_details, proc_st)
+
+        // Disk gauge
+        if frame.disks.len() > 0 {
+            var d : DiskSnapshot = frame.disks[0]
+            buf.set_string(2, 5, "Disk (" + d.path + ")", th_st)
+            var disk_pb : tui.ProgressBar = tui.ProgressBar(d.usage_percent / 100.0)
+            disk_pb.show_percentage = false
+            if d.usage_percent >= 90.0 {
+                disk_pb.fill_style.bg = crit_col
+            } else if d.usage_percent >= 80.0 {
+                disk_pb.fill_style.bg = warn_col
+            } else {
+                disk_pb.fill_style.bg = ok_col
+            }
+            disk_pb.render(tui.Rect(14, 5, 22, 1), buf)
+            var disk_pct_s : string = d.usage_percent.to_string()
+            if disk_pct_s.len() > 4 {
+                disk_pct_s = disk_pct_s.substring(0, 4)
+            }
+            var disk_details : string = disk_pct_s + "% (" + TerminalUI.format_bytes(d.used_bytes) + " / " + TerminalUI.format_bytes(d.total_bytes) + ")"
+            buf.set_string(38, 5, disk_details, proc_st)
+        }
+
+        // Middle separator
+        buf.set(0, 6, '├', border_st)
+        buf.set(w - 1, 6, '┤', border_st)
+        var mx : int32 = 1
+        while mx < w - 1 {
+            buf.set(mx, 6, '─', border_st)
+            mx = mx + 1
+        }
+
+        // Process table
+        buf.set_string(2, 7, "Top Processes (Sorted by CPU%):", section_st)
+        buf.set_string(2, 8, "PID     USER        CPU%    MEM%    COMMAND", th_st)
+
+        var cur_y : int32 = 9
+        var p_idx : int32 = 0
+        while p_idx < frame.top_processes.len() and p_idx < max_procs and cur_y < h - 5 {
+            var pe : ProcessEntry = frame.top_processes[p_idx]
+            var pid_s : string = pe.pid.to_string()
+            while pid_s.len() < 8 {
+                pid_s = pid_s + " "
+            }
+            var user_s : string = pe.user
+            if user_s.len() > 10 {
+                user_s = user_s.substring(0, 10)
+            }
+            while user_s.len() < 12 {
+                user_s = user_s + " "
+            }
+            var cpu_s : string = pe.cpu_percent.to_string() + "%"
+            while cpu_s.len() < 8 {
+                cpu_s = cpu_s + " "
+            }
+            var mem_s : string = pe.mem_percent.to_string() + "%"
+            while mem_s.len() < 8 {
+                mem_s = mem_s + " "
+            }
+            var cmd_s : string = pe.command
+            var max_cmd : int32 = w - 42
+            if max_cmd > 10 and cmd_s.len() > max_cmd {
+                cmd_s = cmd_s.substring(0, max_cmd - 3) + "..."
+            }
+            var row_s : string = pid_s + user_s + cpu_s + mem_s + cmd_s
+            var row_style : tui.Style = proc_st
+            if pe.cpu_percent >= 50.0 {
+                row_style = warn_st
+            }
+            buf.set_string(2, cur_y, row_s, row_style)
+            cur_y = cur_y + 1
+            p_idx = p_idx + 1
+        }
+
+        // Active alerts
+        if frame.active_alerts.len() > 0 and cur_y < h - 3 {
+            var al_idx : int32 = 0
+            while al_idx < frame.active_alerts.len() and cur_y < h - 3 {
+                buf.set_string(2, cur_y, "! " + frame.active_alerts[al_idx], alert_st)
+                cur_y = cur_y + 1
+                al_idx = al_idx + 1
+            }
+        }
+
+        // Bottom separator
+        buf.set(0, h - 3, '├', border_st)
+        buf.set(w - 1, h - 3, '┤', border_st)
+        var bx : int32 = 1
+        while bx < w - 1 {
+            buf.set(bx, h - 3, '─', border_st)
+            bx = bx + 1
+        }
+
+        // Footer
+        var theme_tag : string = "Dark"
+        if is_light {
+            theme_tag = "Light"
+        }
+        buf.set_string(2, h - 2, "[Q] Quit   [R] Refresh   [T] Theme (" + theme_tag + ")   [H] Help", dim_st)
+        var uptime_s : string = "Uptime: " + TerminalUI.format_uptime(frame.uptime_seconds)
+        var uptime_x : int32 = w - uptime_s.len() - 3
+        if uptime_x > 35 {
+            buf.set_string(uptime_x, h - 2, uptime_s, uptime_st)
+        }
+    }
+
+    static fn buffer_to_string(buf : tui.Buffer, w : int32, h : int32) -> string {
+        var sb : text.StringBuilder = text.StringBuilder()
+        var y : int32 = 0
+        while y < h {
+            var row : text.StringBuilder = text.StringBuilder()
+            var x : int32 = 0
+            while x < w {
+                var cell : tui.Cell = buf.get(x, y)
+                row.append(cast<string>(cell.ch))
+                x = x + 1
+            }
+            sb.append(row.to_string())
+            sb.append("\n")
+            y = y + 1
+        }
+        return sb.to_string()
+    }
+
+    static fn render_dashboard(frame : TelemetryFrame, host : HostInfo, max_procs : int32 = 10, is_light : bool = false) -> string {
+        var w : int32 = 80
+        var h : int32 = 24
+        if term.is_stdout_atty() {
+            var tw : int32 = term.width()
+            if tw >= 60 {
+                w = tw
+                if w > 100 {
+                    w = 100
+                }
+            }
+            var th : int32 = term.height()
+            if th >= 16 {
+                h = th
+                if h > 30 {
+                    h = 30
+                }
+            }
+        }
+
+        var buf : tui.Buffer = tui.Buffer(w, h)
+        TerminalUI.render_to_buffer(buf, frame, host, max_procs, w, h, is_light)
+        return TerminalUI.buffer_to_string(buf, w, h)
+    }
+
+    static fn run_top(interval_ms : int32 = 1000, max_iterations : int32 = -1, theme_mode : string = "auto") {
+        var col : SystemCollector = SystemCollector()
+        var host : HostInfo = col.collect_host_info()
+
+        var is_light : bool = false
+        if theme_mode == "light" {
+            is_light = true
+        } else if theme_mode == "dark" {
+            is_light = false
+        } else {
+            is_light = term.is_light_background()
+        }
+
+        if term.is_stdout_atty() {
+            var term_drv : tui.Terminal = tui.Terminal()
+            term_drv.enter_fullscreen()
+            try {
+                var running : bool = true
+                var iteration : int32 = 0
+                while running {
+                    var frame : TelemetryFrame = col.collect_telemetry("/")
+                    var buf : tui.Buffer = term_drv.current_buffer
+                    buf.clear()
+
+                    var rect : tui.Rect = term_drv.size()
+                    var draw_h : int32 = rect.height - 1
+                    if draw_h < 16 {
+                        draw_h = rect.height
+                    }
+                    TerminalUI.render_to_buffer(buf, frame, host, 10, rect.width, draw_h, is_light)
+                    term_drv.present()
+
+                    iteration = iteration + 1
+                    if max_iterations > 0 and iteration >= max_iterations {
+                        break
+                    }
+
+                    var ev : tui.Event = term_drv.read_event(interval_ms)
+                    if ev.event_type == enum tui.EventType.KEY {
+                        if ev.key == enum term.Key.CHAR {
+                            if ev.ch == 'q' or ev.ch == 'Q' {
+                                running = false
+                            } else if ev.ch == 't' or ev.ch == 'T' {
+                                is_light = not is_light
+                            }
+                        } else if ev.key == enum term.Key.ESCAPE or ev.key == enum term.Key.CTRL_C {
+                            running = false
+                        }
+                    } else if ev.event_type == enum tui.EventType.RESIZE {
+                        term_drv.resize(ev.resize_width, ev.resize_height)
+                    }
+                }
+            } finally {
+                term_drv.exit_fullscreen()
+            }
+            return
+        }
+
+        // Non-interactive fallback (e.g. piped stdout or redirected)
+        var iteration : int32 = 0
+        while max_iterations < 0 or iteration < max_iterations {
+            var frame : TelemetryFrame = col.collect_telemetry("/")
+            var output : string = TerminalUI.render_dashboard(frame, host, 10, is_light)
+            io.print(output)
+
+            iteration = iteration + 1
+            if max_iterations > 0 and iteration >= max_iterations {
+                break
+            }
+            time.sleep(time.Duration.from_millis(cast<int64>(interval_ms)))
+        }
+    }
+}

@@ -1,0 +1,397 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Internationalization (i18n) Engine
+// ===========================================================================
+
+program money
+
+import io
+import i18n
+import resources
+import locale
+
+class I18n {
+    var current_lang : string
+    var current_locale : locale.Locale
+    // The English bundle: the built-in strings (load_defaults), then en.json over
+    // them. It is i18n's default locale, so every other language falls back to it.
+    var en_bundle : i18n.MessageBundle
+
+    fn init() var {
+        self.current_lang = "en"
+        self.current_locale = locale.Locale("en")
+        self.en_bundle = i18n.MessageBundle(locale.Locale("en"))
+        self.load_defaults()
+        self.load_all_locales()
+        self.set_language("en")
+    }
+
+    fn set_language(lang : string) var {
+        if lang == "en" or lang == "fr" or lang == "es" or lang == "it" or lang == "de" {
+            self.current_lang = lang
+            self.current_locale = locale.Locale(lang)
+            i18n.set_locale(self.current_locale)
+            locale.set_current_locale(self.current_locale)
+        }
+    }
+
+    fn toggle_language() var {
+        if self.current_lang == "en" {
+            self.set_language("fr")
+        } else if self.current_lang == "fr" {
+            self.set_language("es")
+        } else if self.current_lang == "es" {
+            self.set_language("it")
+        } else if self.current_lang == "it" {
+            self.set_language("de")
+        } else {
+            self.set_language("en")
+        }
+    }
+
+    fn get_language() -> string {
+        return self.current_lang
+    }
+
+    fn get_locale() -> locale.Locale {
+        return self.current_locale
+    }
+
+    fn get_language_code() -> string {
+        return self.current_lang.upper()
+    }
+
+    fn get_language_name() -> string {
+        if self.current_lang == "fr" {
+            return "Français"
+        }
+        if self.current_lang == "es" {
+            return "Español"
+        }
+        if self.current_lang == "it" {
+            return "Italiano"
+        }
+        if self.current_lang == "de" {
+            return "Deutsch"
+        }
+        return "English"
+    }
+
+    // English is the fallback of every language. i18n falls back to its default
+    // locale, but that one is the system's (LANG), not English: the English
+    // bundle is consulted here.
+    fn t(key : string) -> string {
+        var tr_val : string = i18n.t(key)
+        if tr_val == key and self.en_bundle.has_message(key) {
+            return self.en_bundle.get_message(key)
+        }
+        return tr_val
+    }
+
+    fn format_currency(amount : float64, currency_code : string) -> string {
+        var code : string = currency_code
+        if code.len() == 0 { code = "EUR" }
+        var cf : locale.CurrencyFormat = locale.CurrencyFormat(self.current_locale, code)
+        return cf.format_float(amount)
+    }
+
+    fn format_currency_signed(amount : float64, currency_code : string) -> string {
+        var code : string = currency_code
+        if code.len() == 0 { code = "EUR" }
+        var cf : locale.CurrencyFormat = locale.CurrencyFormat(self.current_locale, code)
+        var s : string = cf.format_float(amount)
+        if amount > 0.0 {
+            return "+" + s
+        }
+        return s
+    }
+
+    fn format_number(num : float64) -> string {
+        var nf : locale.NumberFormat = locale.NumberFormat(self.current_locale)
+        return nf.format_float(num)
+    }
+
+    fn format_int(num : int64) -> string {
+        var nf : locale.NumberFormat = locale.NumberFormat(self.current_locale)
+        return nf.format_int(num)
+    }
+
+    fn collator() -> locale.Collator {
+        return locale.Collator(self.current_locale)
+    }
+
+    fn add_string(key : string, default_str : string) var {
+        self.en_bundle.set_message(key, default_str)
+    }
+
+    fn load_defaults() var {
+        // App title
+        self.add_string("app.title", "Money - Personal Finance")
+
+        // Menu File
+        self.add_string("menu.file", "File")
+        self.add_string("menu.file.new", "New File")
+        self.add_string("menu.file.open", "Open File...")
+        self.add_string("menu.file.save", "Save File")
+        self.add_string("menu.file.save_as", "Save As...")
+        self.add_string("menu.file.close", "Close File")
+        self.add_string("menu.file.exit", "Exit")
+
+        // Menu Edit
+        self.add_string("menu.edit", "Edit")
+        self.add_string("menu.edit.cut", "Cut")
+        self.add_string("menu.edit.copy", "Copy")
+        self.add_string("menu.edit.paste", "Paste")
+
+        // Menu View
+        self.add_string("menu.view", "View")
+        self.add_string("menu.view.cascade", "Cascade")
+        self.add_string("menu.view.tile", "Tile")
+
+        // Menu Tools
+        self.add_string("menu.tools", "Tools")
+        self.add_string("menu.tools.accounts", "Bank Accounts")
+        self.add_string("menu.tools.categories", "Categories")
+        self.add_string("menu.tools.scheduled", "Scheduled Transactions")
+        self.add_string("menu.tools.reports", "Reports")
+        self.add_string("menu.tools.budgets", "Budgets")
+        self.add_string("menu.tools.languages", "Languages")
+        self.add_string("menu.tools.currencies", "Currencies")
+
+        // Menu Help
+        self.add_string("menu.help", "Help")
+        self.add_string("menu.help.about", "About")
+
+        // Status bar
+        self.add_string("status.account", "Account")
+        self.add_string("status.currency", "Currency")
+        self.add_string("status.language", "Language")
+        self.add_string("status.no_account", "None")
+        self.add_string("status.key_help", "F1 Help")
+        self.add_string("status.key_menu", "Menu")
+        self.add_string("status.key_window", "Window")
+        self.add_string("status.key_lang", "Language")
+        self.add_string("status.key_cascade_tile", "Cascade/Tile")
+        self.add_string("status.key_quit", "Quit")
+        self.add_string("status.ready", "Ready")
+        self.add_string("status.preview_note", "(Functional windows)")
+
+        // Windows titles
+        self.add_string("win.welcome.title", "Welcome to Money")
+        self.add_string("win.accounts.title", "Bank Accounts")
+        self.add_string("win.ledger.title", "Account Operations")
+        self.add_string("win.scheduled.title", "Scheduled Transactions")
+        self.add_string("win.categories.title", "Categories")
+        self.add_string("win.currencies.title", "Currencies")
+        self.add_string("win.languages.title", "Language Selector")
+        self.add_string("win.budgets.title", "Budgets & Envelopes")
+        self.add_string("win.reports.title", "Financial Reports & Charts")
+        self.add_string("win.about.title", "About Money")
+
+        // Buttons & labels
+        self.add_string("btn.save", "Save")
+        self.add_string("btn.cancel", "Cancel")
+        self.add_string("btn.close", "Close")
+        self.add_string("btn.delete", "Delete")
+        self.add_string("btn.new", "New")
+        self.add_string("btn.edit", "Edit")
+
+        // Reconciliation
+        self.add_string("reconcile.cleared", "Cleared")
+        self.add_string("reconcile.pending", "Pending")
+        self.add_string("reconcile.balance_total", "Total Balance")
+        self.add_string("reconcile.balance_cleared", "Reconciled Balance")
+
+        // Dialogs & Forms
+        self.add_string("dialog.category.new.title", "New Category")
+        self.add_string("dialog.category.edit.title", "Edit Category")
+        self.add_string("dialog.currency.new.title", "New Currency")
+        self.add_string("dialog.currency.edit.title", "Edit Currency")
+        self.add_string("dialog.confirm_delete.title", "Confirm Deletion")
+        self.add_string("dialog.confirm_delete.cat", "Are you sure you want to delete this category?")
+        self.add_string("dialog.confirm_delete.cur", "Are you sure you want to delete this currency?")
+        self.add_string("dialog.confirm_delete.tx", "Are you sure you want to delete this transaction?")
+        self.add_string("dialog.error.title", "Action Not Allowed")
+        self.add_string("dialog.error.cat_in_use", "Cannot delete: This category is used by transactions or budgets.")
+        self.add_string("dialog.error.cur_in_use", "Cannot delete: This currency is used by accounts or defined as base currency.")
+        self.add_string("form.kind", "Type:")
+        self.add_string("form.kind.expense", "EXPENSE")
+        self.add_string("form.kind.income", "INCOME")
+        self.add_string("form.kind.transfer", "TRANSFER")
+        self.add_string("form.name", "Name:")
+        self.add_string("form.description", "Description:")
+        self.add_string("form.currency.code", "ISO Code (3 chars):")
+        self.add_string("form.currency.symbol", "Symbol:")
+        self.add_string("form.currency.name", "Name:")
+        self.add_string("form.currency.decimals", "Decimals:")
+        self.add_string("form.hints", "[Tab] Navigate  [Enter] Confirm  [Esc] Cancel")
+
+        // Account management
+        self.add_string("acc.type", "Type")
+        self.add_string("acc.type.checking", "Checking")
+        self.add_string("acc.type.savings", "Savings")
+        self.add_string("acc.type.investment", "Investment")
+        self.add_string("acc.type.credit_card", "Credit Card")
+        self.add_string("acc.type.cash", "Cash")
+        self.add_string("dialog.account.new.title", "New Bank Account")
+        self.add_string("dialog.account.edit.title", "Edit Bank Account")
+        self.add_string("dialog.confirm_delete.acc", "Are you sure you want to delete this account?")
+        self.add_string("dialog.error.acc_in_use", "Cannot delete: This account contains operations or scheduled transactions.")
+        self.add_string("form.account.name", "Account Name:")
+        self.add_string("form.account.type", "Account Type:")
+        self.add_string("form.account.currency", "Currency:")
+        self.add_string("form.account.initial_balance", "Initial Balance:")
+        self.add_string("form.account.description", "Description:")
+        self.add_string("dialog.tx.new.title", "New Transaction")
+        self.add_string("dialog.tx.edit.title", "Edit Transaction")
+        self.add_string("form.tx.date", "Date:")
+        self.add_string("form.tx.payee", "Payee / Description:")
+        self.add_string("form.tx.category", "Category:")
+        self.add_string("form.tx.amount", "Amount:")
+        self.add_string("form.tx.cleared", "Cleared:")
+        self.add_string("dialog.confirm_delete.sch", "Are you sure you want to delete this scheduled transaction?")
+        self.add_string("dialog.sch.new.title", "Schedule Transaction")
+        self.add_string("dialog.sch.edit.title", "Edit Scheduled Transaction")
+        self.add_string("form.sch.next_date", "Next Due Date:")
+        self.add_string("form.sch.frequency", "Frequency:")
+        self.add_string("form.sch.interval", "Interval (months):")
+        self.add_string("form.sch.day_of_month", "Day of Month:")
+        self.add_string("form.sch.account", "Target Account:")
+        self.add_string("dialog.sch.posted.title", "Transaction Posted")
+        self.add_string("dialog.sch.posted.msg", "Transaction has been posted to the account ledger.")
+        self.add_string("status.due_alert", "Due")
+        self.add_string("dialog.confirm_delete.bgt", "Are you sure you want to delete this budget?")
+        self.add_string("dialog.budget.new.title", "New Budget")
+        self.add_string("dialog.budget.edit.title", "Edit Budget")
+        self.add_string("form.budget.category", "Category:")
+        self.add_string("form.budget.period", "Period:")
+        self.add_string("form.budget.amount", "Limit Amount:")
+        self.add_string("form.budget.threshold", "Alert Threshold (%):")
+        self.add_string("rep.menu.categories", "1. Expenses by Category")
+        self.add_string("rep.menu.cashflow", "2. Cash Flow")
+        self.add_string("rep.menu.networth", "3. Assets & Accounts")
+        self.add_string("rep.period.month", "This Month")
+        self.add_string("rep.period.year", "This Year")
+        self.add_string("rep.period.all", "All Time")
+        self.add_string("rep.total_expenses", "Total Expenses")
+        self.add_string("rep.total_income", "Total Income")
+        self.add_string("rep.net_balance", "Net Balance")
+        self.add_string("rep.savings_rate", "Savings Rate")
+        self.add_string("rep.total_assets", "Total Net Assets")
+        self.add_string("rep.hints", "[↑/↓] Select report   [P] Period   [E] Export   [Esc] Close")
+        self.add_string("rep.export_success", "✓ Exported to money_report.txt")
+        self.add_string("menu.help.keyboard", "Keyboard Cheat Sheet")
+        self.add_string("win.help.title", "Keyboard Cheat Sheet & Help")
+        self.add_string("status.clipboard_copy", "Copied to clipboard")
+        self.add_string("status.clipboard_cut", "Cut to clipboard")
+        self.add_string("status.clipboard_paste", "Pasted from clipboard")
+        self.add_string("status.clipboard_empty", "Clipboard is empty")
+        self.add_string("dialog.file_open.title", "Open Wallet File")
+        self.add_string("dialog.file_new.title", "New Wallet File")
+        self.add_string("dialog.file_save_as.title", "Save Wallet As")
+        self.add_string("status.wallet_opened", "Wallet opened")
+        self.add_string("status.wallet_created", "New wallet created")
+        self.add_string("status.wallet_saved", "Wallet saved")
+        self.add_string("btn.open", "Open")
+        self.add_string("btn.create", "Create")
+        self.add_string("btn.cancel", "Cancel")
+        self.add_string("dialog.error.title", "Error")
+        self.add_string("dialog.error.file_read", "Unable to read wallet file:")
+        self.add_string("dialog.error.file_write", "Unable to save wallet file:")
+
+        // About dialog
+        self.add_string("about.subtitle", "Personal Finance Manager")
+        self.add_string("about.engine", "Engine: Koloq (std/tui & std/term)")
+        self.add_string("about.format", "Format: Single-file wallet (.money)")
+        self.add_string("about.license", "MIT License - All rights reserved.")
+        self.add_string("about.close_hint", "[Enter] or [Esc] Close")
+
+        // Commands
+        self.add_string("cmd.commands", "Commands: ")
+        self.add_string("cmd.new", "New")
+        self.add_string("cmd.edit", "Edit")
+        self.add_string("cmd.delete", "Delete")
+        self.add_string("cmd.open", "Open")
+        self.add_string("cmd.details", "Details")
+        self.add_string("cmd.reconcile", "Reconcile")
+        self.add_string("cmd.schedule", "Schedule")
+        self.add_string("cmd.post", "Post")
+        self.add_string("cmd.set_base", "Set Base")
+        self.add_string("cmd.select", "Select")
+        self.add_string("cmd.choose", "Choose")
+        self.add_string("cmd.period", "Period")
+        self.add_string("cmd.export", "Export")
+        self.add_string("cmd.close", "Close")
+        self.add_string("cmd.key_space", "[Space]")
+        self.add_string("cmd.key_del", "[Del]")
+
+        // Table headers
+        self.add_string("th.account", "Account")
+        self.add_string("th.type", "Type")
+        self.add_string("th.currency", "Currency")
+        self.add_string("th.balance", "Balance")
+        self.add_string("th.date", "Date")
+        self.add_string("th.payee", "Payee / Description")
+        self.add_string("th.category", "Category")
+        self.add_string("th.amount", "Amount")
+        self.add_string("th.cleared_flag", "C")
+        self.add_string("th.budgeted", "Budgeted")
+        self.add_string("th.spent", "Spent")
+        self.add_string("th.remaining", "Remaining")
+        self.add_string("th.progress", "Progress")
+        self.add_string("th.due_date", "Next Due")
+        self.add_string("th.frequency", "Frequency")
+        self.add_string("th.status", "Status")
+        self.add_string("th.code", "Code")
+        self.add_string("th.symbol", "Symbol")
+        self.add_string("th.name", "Name")
+        self.add_string("th.decimals", "Decimals")
+        self.add_string("th.description", "Description")
+        self.add_string("th.language", "Language")
+
+        // Frequencies
+        self.add_string("freq.monthly", "Monthly")
+        self.add_string("freq.quarterly", "Quarterly")
+        self.add_string("freq.annual", "Annual")
+        self.add_string("freq.months", "months")
+
+        // Summaries
+        self.add_string("acc.total_available", "Total Available Balance: ")
+        self.add_string("acc.total", "Total: ")
+        self.add_string("tx.operations_title", "Account Operations: ")
+        self.add_string("tx.summary.cleared", "Cleared: ")
+        self.add_string("tx.summary.diff", "Diff: ")
+        self.add_string("rep.header", "REPORTS")
+
+        // Welcome screen
+        self.add_string("welcome.wallet", "Wallet: ")
+        self.add_string("welcome.accounts", "Accounts: ")
+        self.add_string("welcome.transactions", "Transactions: ")
+        self.add_string("welcome.hotkeys", "[F2]      : Main Menu\n[Ctrl+A]  : Bank Accounts\n[Ctrl+P]  : Scheduled Transactions\n[Ctrl+S]  : Save Wallet\n[F1]      : About\n[F4]      : Cascade\n[F5]      : Tile\n[Esc]/[Alt+F3] : Close Active Window\n[Alt+X]/[Q]    : Quit")
+    }
+
+    // The catalogs are resources of the package (resources/locale/<lang>.json),
+    // found wherever koloq or kqapp put them: never a path guessed from the
+    // current directory. en.json completes the built-in English strings; a catalog
+    // that is missing or invalid leaves its language to them.
+    fn load_all_locales() var {
+        if resources.exists("money", "locale/en.json") {
+            try {
+                self.en_bundle.load_json(resources.read_text("money", "locale/en.json"))
+            } catch {}
+        }
+        i18n.register_bundle(self.en_bundle)
+        var langs : array<string, 4> = ["fr", "es", "it", "de"]
+        var i : int32 = 0
+        while i < langs.len() {
+            var rel : string = "locale/" + langs[i] + ".json"
+            if resources.exists("money", rel) {
+                try {
+                    i18n.load_resource(locale.Locale(langs[i]), "money", rel)
+                } catch {}
+            }
+            i = i + 1
+        }
+    }
+}

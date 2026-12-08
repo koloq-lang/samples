@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Vault - Cryptographic Engine
+// ===========================================================================
+
+module vault
+
+import crypto
+import crypto.kdf
+import crypto.cipher
+import crypto.sign
+import encoding.codecs
+
+export class EncryptedData {
+    var nonce      : array<uint8, 0>
+    var ciphertext : array<uint8, 0>
+
+    fn init(nonce : array<uint8, 0>, ciphertext : array<uint8, 0>) {
+        self.nonce = nonce
+        self.ciphertext = ciphertext
+    }
+}
+
+export class VaultKeys {
+    var master_key : array<uint8, 0>
+    var data_key   : array<uint8, 0>
+    var auth_token : array<uint8, 0>
+
+    fn init(master_key : array<uint8, 0>, data_key : array<uint8, 0>, auth_token : array<uint8, 0>) {
+        self.master_key = master_key
+        self.data_key = data_key
+        self.auth_token = auth_token
+    }
+}
+
+export class CryptoEngine {
+    fn init() {}
+
+    static fn string_to_bytes(s : string) -> array<uint8, 0> {
+        var out : array<uint8, 0> = []
+        var i : int32 = 0
+        while i < s.len() {
+            out.append(cast<uint8>(cast<int32>(s[i])))
+            i = i + 1
+        }
+        return out
+    }
+
+    static fn bytes_to_string(buf : array<uint8, 0>) -> string {
+        var out : string = ""
+        var i : int32 = 0
+        while i < buf.len() {
+            out = out + cast<string>(cast<char>(cast<int32>(buf[i])))
+            i = i + 1
+        }
+        return out
+    }
+
+    static fn random_salt() -> array<uint8, 0> {
+        return crypto.random_bytes(16)
+    }
+
+    static fn derive_master_key(password : string, salt : array<uint8, 0>, time_cost : int32, memory_kib : int32, parallelism : int32) -> array<uint8, 0> {
+        var pw_bytes : array<uint8, 0> = CryptoEngine.string_to_bytes(password)
+        return crypto.kdf.argon2id(pw_bytes, salt, time_cost, memory_kib, parallelism, 32)
+    }
+
+    static fn derive_vault_keys(master_key : array<uint8, 0>, salt : array<uint8, 0>) -> VaultKeys {
+        var info_dek : array<uint8, 0> = CryptoEngine.string_to_bytes("vault.data_key")
+        var dek : array<uint8, 0> = crypto.kdf.hkdf(crypto.kdf.KdfHash.SHA256, master_key, salt, info_dek, 32)
+
+        var info_auth : array<uint8, 0> = CryptoEngine.string_to_bytes("vault.auth_check")
+        var auth_tok : array<uint8, 0> = crypto.kdf.hkdf(crypto.kdf.KdfHash.SHA256, master_key, salt, info_auth, 32)
+
+        return VaultKeys(master_key, dek, auth_tok)
+    }
+
+    static fn seal_secret(data_key : array<uint8, 0>, plaintext : string, aad : string, use_chacha : bool) -> EncryptedData {
+        var nonce : array<uint8, 0> = crypto.cipher.random_nonce()
+        var pt_bytes : array<uint8, 0> = CryptoEngine.string_to_bytes(plaintext)
+        var aad_bytes : array<uint8, 0> = CryptoEngine.string_to_bytes(aad)
+
+        var algo : enum crypto.cipher.AeadAlgorithm = crypto.cipher.AeadAlgorithm.AES_256_GCM
+        if use_chacha {
+            algo = crypto.cipher.AeadAlgorithm.CHACHA20_POLY1305
+        }
+
+        var ct : array<uint8, 0> = crypto.cipher.seal(algo, data_key, nonce, pt_bytes, aad_bytes)
+        return EncryptedData(nonce, ct)
+    }
+
+    static fn open_secret(data_key : array<uint8, 0>, nonce : array<uint8, 0>, ciphertext : array<uint8, 0>, aad : string, use_chacha : bool) -> string {
+        var aad_bytes : array<uint8, 0> = CryptoEngine.string_to_bytes(aad)
+        var algo : enum crypto.cipher.AeadAlgorithm = crypto.cipher.AeadAlgorithm.AES_256_GCM
+        if use_chacha {
+            algo = crypto.cipher.AeadAlgorithm.CHACHA20_POLY1305
+        }
+
+        var pt_bytes : array<uint8, 0> = crypto.cipher.open(algo, data_key, nonce, ciphertext, aad_bytes)
+        return CryptoEngine.bytes_to_string(pt_bytes)
+    }
+
+    static fn generate_signing_keypair() -> struct crypto.sign.KeyPair {
+        return crypto.sign.ed25519_keypair()
+    }
+
+    static fn sign_message(private_key : array<uint8, 0>, message : string) -> array<uint8, 0> {
+        var msg_bytes : array<uint8, 0> = CryptoEngine.string_to_bytes(message)
+        return crypto.sign.ed25519_sign(private_key, msg_bytes)
+    }
+
+    static fn verify_signature(public_key : array<uint8, 0>, message : string, signature : array<uint8, 0>) -> bool {
+        var msg_bytes : array<uint8, 0> = CryptoEngine.string_to_bytes(message)
+        return crypto.sign.ed25519_verify(public_key, msg_bytes, signature)
+    }
+
+    static fn constant_time_equals(a : array<uint8, 0>, b : array<uint8, 0>) -> bool {
+        return crypto.constant_time_equals(a, b)
+    }
+}

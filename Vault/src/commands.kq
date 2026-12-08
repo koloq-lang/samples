@@ -1,0 +1,1010 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Vault - CLI Command Handlers
+// ===========================================================================
+
+module vault
+
+import io
+import io.file
+import fs
+import term
+import crypto
+import crypto.sign
+import encoding.codecs
+import encoding.json
+import math
+
+export class VaultCommands {
+    fn init() {}
+
+    static fn prompt_password(prompt_text : string, override_pw : string) -> string {
+        if override_pw.len() > 0 {
+            return override_pw
+        }
+        var res : string = term.read_password(prompt_text)
+        return res
+    }
+
+    static fn cmd_init(vault_path : string, cipher_algo : string, override_pw : string) -> bool {
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if storage.is_initialized() {
+            io.eprintln("Error: Vault is already initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+
+        var pw1 : string = VaultCommands.prompt_password("Set master password: ", override_pw)
+        if pw1.len() == 0 {
+            io.eprintln("Error: Master password cannot be empty.")
+            storage.close()
+            return false
+        }
+
+        if override_pw.len() == 0 {
+            var pw2 : string = term.read_password("Confirm master password: ")
+            if pw1 != pw2 {
+                io.eprintln("Error: Passwords do not match.")
+                storage.close()
+                return false
+            }
+        }
+
+        io.println("Deriving master key via Argon2id...")
+
+        var salt : array<uint8, 0> = CryptoEngine.random_salt()
+        var salt_hex : string = encoding.codecs.hex_encode(salt)
+
+        var time_cost : int32 = 2
+        var memory_kib : int32 = 16384 // 16 MB
+        var parallelism : int32 = 1
+
+        var master_key : array<uint8, 0> = CryptoEngine.derive_master_key(pw1, salt, time_cost, memory_kib, parallelism)
+        var keys : VaultKeys = CryptoEngine.derive_vault_keys(master_key, salt)
+        var auth_check_hex : string = encoding.codecs.hex_encode(keys.auth_token)
+
+        // Ed25519 asymmetric key pair
+        var kp : struct crypto.sign.KeyPair = CryptoEngine.generate_signing_keypair()
+        var pub_hex : string = encoding.codecs.hex_encode(kp.public_key)
+        var priv_hex : string = encoding.codecs.hex_encode(kp.private_key)
+
+        var use_chacha : bool = (cipher_algo == "chacha")
+        var enc_priv : EncryptedData = CryptoEngine.seal_secret(keys.data_key, priv_hex, "vault.signing_key", use_chacha)
+        var enc_priv_nonce_hex : string = encoding.codecs.hex_encode(enc_priv.nonce)
+        var enc_priv_ct_hex : string = encoding.codecs.hex_encode(enc_priv.ciphertext)
+
+        var cfg : VaultInitConfig = VaultInitConfig(
+            salt_hex,
+            auth_check_hex,
+            cipher_algo,
+            time_cost,
+            memory_kib,
+            parallelism,
+            pub_hex,
+            enc_priv_nonce_hex,
+            enc_priv_ct_hex
+        )
+
+        var ok : bool = storage.save_vault_init(cfg)
+        storage.close()
+
+        if ok {
+            io.println("[OK] Vault successfully initialized: " + vault_path)
+            io.println("     Encryption      : " + cipher_algo.upper() + "-256 / Argon2id (16 MB)")
+            io.println("     Ed25519 pubkey  : " + pub_hex.substring(0, 16) + "...")
+            return true
+        } else {
+            io.eprintln("Error saving vault initialization.")
+            return false
+        }
+    }
+
+    static fn cmd_status(vault_path : string) -> bool {
+        if not fs.exists(vault_path) {
+            io.println("Vault not found: " + vault_path)
+            io.println("Run 'vault init' to create a new vault.")
+            return false
+        }
+
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.println("Vault   : " + vault_path)
+            io.println("Status  : Not initialized")
+            io.println("Run 'vault init' to configure it.")
+            storage.close()
+            return false
+        }
+
+        var cipher : string = storage.get_meta("cipher")
+        var tc : string = storage.get_meta("argon2_time_cost")
+        var mem : string = storage.get_meta("argon2_memory_kib")
+        var par : string = storage.get_meta("argon2_parallelism")
+        var pub : string = storage.get_meta("signing_pubkey")
+        var total_entries : int64 = storage.count_entries()
+
+        io.println("==================================================")
+        io.println("  Vault - Vault Status")
+        io.println("==================================================")
+        io.println("File            : " + vault_path)
+        io.println("Status          : Initialized and protected")
+        io.println("AEAD Cipher     : " + cipher.upper())
+        io.println("KDF             : Argon2id (time=" + tc + ", mem=" + mem + " KiB, par=" + par + ")")
+        if pub.len() > 16 {
+            io.println("Ed25519 Key     : " + pub.substring(0, 16) + "...")
+        }
+        io.println("Total secrets   : {total_entries}")
+        io.println("==================================================")
+
+        storage.close()
+        return true
+    }
+
+    static fn cmd_add(vault_path : string, title : string, secret_type : string, folder_id : string, user_val : string, pass_val : string, url_val : string, notes_val : string, override_pw : string) -> bool {
+        if title.len() == 0 {
+            io.eprintln("Error: Secret title is required.")
+            return false
+        }
+
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Vault is not initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+
+        var pw : string = VaultCommands.prompt_password("Vault master password: ", override_pw)
+        var verify : VerifyResult = storage.verify_master_password(pw)
+        if not verify.ok {
+            io.eprintln("Error: " + verify.error_message)
+            storage.close()
+            return false
+        }
+
+        var entry_id : string = UuidHelper.new_v7()
+        var payload : SecretPayload = SecretPayload(user_val, pass_val, url_val, notes_val)
+        var payload_json : string = payload.to_json()
+
+        var aad : string = entry_id + ":" + title
+        var use_chacha : bool = (verify.cipher_algo == "chacha")
+        var enc : EncryptedData = CryptoEngine.seal_secret(verify.data_key, payload_json, aad, use_chacha)
+
+        var now_iso : string = "2026-10-15T15:45:00Z"
+        var ok : bool = storage.insert_entry(
+            entry_id,
+            folder_id,
+            title,
+            secret_type,
+            enc.nonce,
+            enc.ciphertext,
+            false,
+            now_iso,
+            now_iso
+        )
+
+        storage.close()
+        if ok {
+            io.println("[OK] Encrypted secret successfully added!")
+            io.println("     ID    : " + entry_id)
+            io.println("     Title : " + title)
+            io.println("     Type  : " + secret_type)
+            return true
+        } else {
+            io.eprintln("Error saving entry in SQLite.")
+            return false
+        }
+    }
+
+    static fn cmd_get(vault_path : string, identifier : string, show_pw : bool, override_pw : string) -> bool {
+        if identifier.len() == 0 {
+            io.eprintln("Error: Specify the secret title or ID.")
+            return false
+        }
+
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Vault is not initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+
+        var pw : string = VaultCommands.prompt_password("Vault master password: ", override_pw)
+        var verify : VerifyResult = storage.verify_master_password(pw)
+        if not verify.ok {
+            io.eprintln("Error: " + verify.error_message)
+            storage.close()
+            return false
+        }
+
+        var rec : RawEntryRecord = storage.get_entry_by_title_or_id(identifier)
+        if rec.id.len() == 0 {
+            io.eprintln("Error: Secret not found for '" + identifier + "'")
+            storage.close()
+            return false
+        }
+
+        var aad : string = rec.id + ":" + rec.title
+        var use_chacha : bool = (verify.cipher_algo == "chacha")
+        var decrypted_raw : string = ""
+        try {
+            decrypted_raw = CryptoEngine.open_secret(verify.data_key, rec.nonce, rec.encrypted_payload, aad, use_chacha)
+        } catch {
+            io.eprintln("Error: Secret authentication failed (invalid decryption tag).")
+            storage.close()
+            return false
+        }
+
+        var payload : SecretPayload = SecretPayload.from_json(decrypted_raw)
+
+        io.println("--------------------------------------------------")
+        io.println("  Secret : " + rec.title)
+        io.println("--------------------------------------------------")
+        io.println("ID           : " + rec.id)
+        io.println("Type         : " + rec.secret_type)
+        if rec.folder_id.len() > 0 {
+            io.println("Folder ID    : " + rec.folder_id)
+        }
+        if payload.username.len() > 0 {
+            io.println("Username     : " + payload.username)
+        }
+
+        if show_pw {
+            io.println("Password     : " + payload.password)
+        } else {
+            if payload.password.len() > 0 {
+                io.println("Password     : ******** (use -s / --show-password)")
+            }
+        }
+
+        if payload.url.len() > 0 {
+            io.println("URL          : " + payload.url)
+        }
+        if payload.notes.len() > 0 {
+            io.println("Notes        : " + payload.notes)
+        }
+        io.println("Last modified: " + rec.updated_at)
+        io.println("--------------------------------------------------")
+
+        storage.close()
+        return true
+    }
+
+    static fn cmd_list(vault_path : string, folder_filter : string, search_query : string) -> bool {
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Vault is not initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+
+        var entries : array<RawEntrySummary, 0> = storage.list_entries(folder_filter, search_query)
+        storage.close()
+
+        if entries.len() == 0 {
+            io.println("No secrets found in the vault.")
+            return true
+        }
+
+        io.println("================================================================================")
+        io.println("  Vault Secrets (" + "{entries.len()}" + " entries)")
+        io.println("================================================================================")
+
+        var table : UiTable = UiTable(["Fav", "Type", "Title", "ID", "Last Modified"], [3, 12, 22, 36, 20])
+        var i : int32 = 0
+        while i < entries.len() {
+            var e : RawEntrySummary = entries[i]
+            var star : string = " "
+            if e.favorite { star = "*" }
+            table.add_row([star, e.secret_type, e.title, e.id, e.updated_at])
+            i = i + 1
+        }
+        io.print(table.render())
+        return true
+    }
+
+    static fn cmd_rm(vault_path : string, identifier : string, force : bool, override_pw : string) -> bool {
+        if identifier.len() == 0 {
+            io.eprintln("Error: Specify the title or ID of the secret to delete.")
+            return false
+        }
+
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Vault is not initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+
+        var rec : RawEntryRecord = storage.get_entry_by_title_or_id(identifier)
+        if rec.id.len() == 0 {
+            io.eprintln("Error: Secret not found for '" + identifier + "'")
+            storage.close()
+            return false
+        }
+
+        if not force {
+            var pw : string = VaultCommands.prompt_password("Vault master password: ", override_pw)
+            var verify : VerifyResult = storage.verify_master_password(pw)
+            if not verify.ok {
+                io.eprintln("Error: " + verify.error_message)
+                storage.close()
+                return false
+            }
+        }
+
+        var ok : bool = storage.delete_entry(rec.id)
+        storage.close()
+
+        if ok {
+            io.println("[OK] Secret successfully deleted: " + rec.title + " (" + rec.id + ")")
+            return true
+        } else {
+            io.eprintln("Error while deleting entry.")
+            return false
+        }
+    }
+
+    static fn cmd_edit(vault_path : string, identifier : string, new_title : string, new_user : string, new_pass : string, new_url : string, new_notes : string, new_folder : string, override_pw : string) -> bool {
+        if identifier.len() == 0 {
+            io.eprintln("Error: Specify the title or ID of the secret to edit.")
+            return false
+        }
+
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Vault is not initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+
+        var pw : string = VaultCommands.prompt_password("Vault master password: ", override_pw)
+        var verify : VerifyResult = storage.verify_master_password(pw)
+        if not verify.ok {
+            io.eprintln("Error: " + verify.error_message)
+            storage.close()
+            return false
+        }
+
+        var rec : RawEntryRecord = storage.get_entry_by_title_or_id(identifier)
+        if rec.id.len() == 0 {
+            io.eprintln("Error: Secret not found for '" + identifier + "'")
+            storage.close()
+            return false
+        }
+
+        var aad_old : string = rec.id + ":" + rec.title
+        var use_chacha : bool = (verify.cipher_algo == "chacha")
+        var raw_json : string = ""
+        try {
+            raw_json = CryptoEngine.open_secret(verify.data_key, rec.nonce, rec.encrypted_payload, aad_old, use_chacha)
+        } catch {
+            io.eprintln("Error: Secret authentication failed (invalid decryption tag).")
+            storage.close()
+            return false
+        }
+        var payload : SecretPayload = SecretPayload.from_json(raw_json)
+
+        // Check and archive previous password if modification requested
+        if new_pass.len() > 0 and new_pass != payload.password {
+            var hist_id : string = UuidHelper.new_v4()
+            var aad_hist : string = rec.id + ":history"
+            var enc_old : EncryptedData = CryptoEngine.seal_secret(verify.data_key, payload.password, aad_hist, use_chacha)
+            _ = storage.archive_password(hist_id, rec.id, enc_old.nonce, enc_old.ciphertext, rec.updated_at)
+            payload.password = new_pass
+            io.println("[INFO] Previous password archived in security history.")
+        }
+
+        if new_user.len() > 0 {
+            payload.username = new_user
+        }
+        if new_url.len() > 0 {
+            payload.url = new_url
+        }
+        if new_notes.len() > 0 {
+            payload.notes = new_notes
+        }
+
+        var target_folder_id : string = rec.folder_id
+        if new_folder.len() > 0 {
+            var fol : FolderItem = storage.get_folder_by_name_or_id(new_folder)
+            if fol.id.len() > 0 {
+                target_folder_id = fol.id
+            } else {
+                target_folder_id = new_folder
+            }
+        }
+
+        var target_title : string = rec.title
+        if new_title.len() > 0 {
+            target_title = new_title
+        }
+
+        var updated_ts : string = "2026-10-15T16:00:00Z"
+        var updated_json : string = payload.to_json()
+        var aad_new : string = rec.id + ":" + target_title
+        var new_enc : EncryptedData = CryptoEngine.seal_secret(verify.data_key, updated_json, aad_new, use_chacha)
+
+        var ok : bool = storage.update_entry(
+            rec.id,
+            target_folder_id,
+            target_title,
+            rec.secret_type,
+            new_enc.nonce,
+            new_enc.ciphertext,
+            rec.favorite,
+            updated_ts
+        )
+
+        storage.close()
+
+        if ok {
+            io.println(UiColor.green("[OK] Secret successfully updated: " + target_title + " (" + rec.id + ")"))
+            return true
+        } else {
+            io.eprintln("Error while updating secret.")
+            return false
+        }
+    }
+
+    static fn cmd_history(vault_path : string, identifier : string, show_pw : bool, override_pw : string) -> bool {
+        if identifier.len() == 0 {
+            io.eprintln("Error: Specify the secret title or ID.")
+            return false
+        }
+
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Vault is not initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+
+        var pw : string = VaultCommands.prompt_password("Vault master password: ", override_pw)
+        var verify : VerifyResult = storage.verify_master_password(pw)
+        if not verify.ok {
+            io.eprintln("Error: " + verify.error_message)
+            storage.close()
+            return false
+        }
+
+        var rec : RawEntryRecord = storage.get_entry_by_title_or_id(identifier)
+        if rec.id.len() == 0 {
+            io.eprintln("Error: Secret not found for '" + identifier + "'")
+            storage.close()
+            return false
+        }
+
+        var hist_list : array<RawHistoryRecord, 0> = storage.get_password_history(rec.id)
+        storage.close()
+
+        if hist_list.len() == 0 {
+            io.println("No previous passwords recorded for: " + rec.title)
+            return true
+        }
+
+        io.println("================================================================================")
+        io.println("  Password History: " + rec.title + " (" + "{hist_list.len()}" + " archives)")
+        io.println("================================================================================")
+
+        var table : UiTable = UiTable(["Archive Date", "Password", "Entropy", "Level"], [22, 26, 12, 16])
+        var use_chacha : bool = (verify.cipher_algo == "chacha")
+        var aad_hist : string = rec.id + ":history"
+
+        var i : int32 = 0
+        while i < hist_list.len() {
+            var h : RawHistoryRecord = hist_list[i]
+            var pw_plain : string = ""
+            try {
+                pw_plain = CryptoEngine.open_secret(verify.data_key, h.nonce, h.encrypted_password, aad_hist, use_chacha)
+            } catch {
+                pw_plain = "<decryption error>"
+            }
+            var disp_pw : string = pw_plain
+            if not show_pw {
+                disp_pw = UiHelper.mask_string(pw_plain)
+            }
+            var entropy : float64 = PasswordGenerator.evaluate_entropy(pw_plain)
+            var label : string = PasswordGenerator.entropy_label(entropy)
+            var ent_str : string = "{cast<int32>(entropy)} bits"
+
+            table.add_row([h.archived_at, disp_pw, ent_str, label])
+            i = i + 1
+        }
+
+        io.print(table.render())
+        return true
+    }
+
+    static fn cmd_generate(length : int32, no_upper : bool, no_lower : bool, no_digits : bool, no_symbols : bool, avoid_ambiguous : bool) -> bool {
+        var cfg : PasswordGeneratorConfig = PasswordGeneratorConfig(
+            length,
+            not no_upper,
+            not no_lower,
+            not no_digits,
+            not no_symbols,
+            avoid_ambiguous
+        )
+        var pw : string = PasswordGenerator.generate(cfg)
+        var entropy : float64 = PasswordGenerator.evaluate_entropy(pw)
+        var label : string = PasswordGenerator.entropy_label(entropy)
+
+        io.println("==================================================")
+        io.println("  Generated Password:")
+        io.println("  " + UiColor.bold_green(pw))
+        io.println("==================================================")
+        io.println("Length    : {pw.len()} characters")
+        io.println("Entropy   : " + UiHelper.render_entropy_badge(entropy))
+        io.println("Strength  : " + label)
+        io.println("==================================================")
+        return true
+    }
+
+    static fn cmd_generate_passphrase(word_count : int32, separator : string, capitalize : bool, wordlist_path : string) -> bool {
+        var words : array<string, 0> = DicewareGenerator.load_wordlist(wordlist_path)
+        var phrase : string = DicewareGenerator.generate_passphrase(word_count, separator, capitalize, words)
+        var entropy : float64 = DicewareGenerator.evaluate_passphrase_entropy(word_count, words.len())
+        var label : string = PasswordGenerator.entropy_label(entropy)
+
+        io.println("==================================================")
+        io.println("  Generated Diceware Passphrase:")
+        io.println("  " + UiColor.bold_green(phrase))
+        io.println("==================================================")
+        io.println("Words     : {word_count} (source: {words.len()} words)")
+        io.println("Entropy   : " + UiHelper.render_entropy_badge(entropy))
+        io.println("Strength  : " + label)
+        io.println("==================================================")
+        return true
+    }
+
+    static fn cmd_generate_token(byte_count : int32, format : string) -> bool {
+        var token : string = PasswordGenerator.generate_token(byte_count, format)
+        io.println("==================================================")
+        io.println("  Generated Cryptographic Token:")
+        io.println("  " + UiColor.bold_cyan(token))
+        io.println("==================================================")
+        io.println("Format    : " + format.upper())
+        io.println("Size      : {byte_count} bytes")
+        io.println("==================================================")
+        return true
+    }
+
+    static fn cmd_folder_add(vault_path : string, name : string, parent_id : string) -> bool {
+        if name.len() == 0 {
+            io.eprintln("Error: Folder name is required.")
+            return false
+        }
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Vault is not initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+        var folder_id : string = UuidHelper.new_v4()
+        var now_iso : string = "2026-10-15T15:55:00Z"
+        var ok : bool = storage.insert_folder(folder_id, parent_id, name, now_iso, now_iso)
+        storage.close()
+        if ok {
+            io.println("[OK] Folder created: " + name + " (ID: " + folder_id + ")")
+            return true
+        } else {
+            io.eprintln("Error while creating folder.")
+            return false
+        }
+    }
+
+    static fn cmd_folder_list(vault_path : string) -> bool {
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Vault is not initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+        var folders : array<FolderItem, 0> = storage.list_folders()
+        storage.close()
+
+        if folders.len() == 0 {
+            io.println("No folders in the vault.")
+            return true
+        }
+
+        io.println("==================================================")
+        io.println("  Vault Folders (" + "{folders.len()}" + ")")
+        io.println("==================================================")
+        var table : UiTable = UiTable(["Folder Name", "ID", "Parent ID"], [20, 36, 36])
+        var i : int32 = 0
+        while i < folders.len() {
+            var f : FolderItem = folders[i]
+            var pid : string = f.parent_id
+            if pid.len() == 0 { pid = "-" }
+            table.add_row([f.name, f.id, pid])
+            i = i + 1
+        }
+        io.print(table.render())
+        return true
+    }
+
+    static fn cmd_folder_rm(vault_path : string, identifier : string) -> bool {
+        if identifier.len() == 0 {
+            io.eprintln("Error: Specify the ID or name of the folder to delete.")
+            return false
+        }
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Vault is not initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+        var f : FolderItem = storage.get_folder_by_name_or_id(identifier)
+        if f.id.len() == 0 {
+            io.eprintln("Error: Folder not found: " + identifier)
+            storage.close()
+            return false
+        }
+        var ok : bool = storage.delete_folder(f.id)
+        storage.close()
+        if ok {
+            io.println("[OK] Folder deleted: " + f.name + " (" + f.id + ")")
+            return true
+        } else {
+            io.eprintln("Error while deleting folder.")
+            return false
+        }
+    }
+
+    static fn cmd_favorite(vault_path : string, identifier : string) -> bool {
+        if identifier.len() == 0 {
+            io.eprintln("Error: Specify the ID or title of the secret.")
+            return false
+        }
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Vault is not initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+        var rec : RawEntryRecord = storage.get_entry_by_title_or_id(identifier)
+        if rec.id.len() == 0 {
+            io.eprintln("Error: Secret not found: " + identifier)
+            storage.close()
+            return false
+        }
+        var ok : bool = storage.toggle_favorite(rec.id)
+        storage.close()
+        if ok {
+            var state : string = "added to"
+            if rec.favorite { state = "removed from" }
+            io.println("[OK] Secret '" + rec.title + "' " + state + " favorites.")
+            return true
+        } else {
+            io.eprintln("Error while modifying favorites.")
+            return false
+        }
+    }
+
+    static fn cmd_audit(vault_path : string, only_weak : bool, only_duplicates : bool, override_pw : string) -> bool {
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Vault is not initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+
+        var pw : string = VaultCommands.prompt_password("Vault master password: ", override_pw)
+        var verify : VerifyResult = storage.verify_master_password(pw)
+        if not verify.ok {
+            io.eprintln("Error: " + verify.error_message)
+            storage.close()
+            return false
+        }
+
+        var entries : array<RawEntryRecord, 0> = storage.list_all_entries()
+        storage.close()
+
+        if entries.len() == 0 {
+            io.println("No secrets to audit in the vault.")
+            return true
+        }
+
+        var use_chacha : bool = (verify.cipher_algo == "chacha")
+        var weak_count : int32 = 0
+        var dup_count : int32 = 0
+        var total_entropy : float64 = 0.0
+
+        var passwords : array<string, 0> = []
+        var titles : array<string, 0> = []
+
+        io.println("================================================================================")
+        io.println("  Vault - Secrets Security Audit Report")
+        io.println("================================================================================")
+
+        var table : UiTable = UiTable(["Title", "Entropy", "Level", "Duplicate Status"], [24, 12, 16, 20])
+
+        var i : int32 = 0
+        while i < entries.len() {
+            var rec : RawEntryRecord = entries[i]
+            var aad : string = rec.id + ":" + rec.title
+            var raw_json : string = ""
+            try {
+                raw_json = CryptoEngine.open_secret(verify.data_key, rec.nonce, rec.encrypted_payload, aad, use_chacha)
+            } catch {
+                io.eprintln("[ALERT] Authentication failed on entry: " + rec.title)
+            }
+
+            var p : SecretPayload = SecretPayload.from_json(raw_json)
+            var ent : float64 = PasswordGenerator.evaluate_entropy(p.password)
+            var lbl : string = PasswordGenerator.entropy_label(ent)
+            total_entropy = total_entropy + ent
+
+            var is_weak : bool = (ent < 50.0)
+            if is_weak {
+                weak_count = weak_count + 1
+            }
+
+            var dup_status : string = "Unique"
+            var is_dup : bool = false
+            var j : int32 = 0
+            while j < passwords.len() {
+                if passwords[j] == p.password and p.password.len() > 0 {
+                    is_dup = true
+                    dup_count = dup_count + 1
+                    dup_status = "Duplicate: " + titles[j]
+                    j = passwords.len()
+                }
+                j = j + 1
+            }
+
+            var should_show : bool = true
+            if only_weak and not is_weak {
+                should_show = false
+            }
+            if only_duplicates and not is_dup {
+                should_show = false
+            }
+
+            if should_show {
+                var ent_str : string = "{cast<int32>(ent)} bits"
+                table.add_row([rec.title, ent_str, lbl, dup_status])
+            }
+
+            passwords.append(p.password)
+            titles.append(rec.title)
+            i = i + 1
+        }
+
+        io.print(table.render())
+
+        var avg_entropy : float64 = total_entropy / cast<float64>(entries.len())
+        var score : int32 = 100 - (weak_count * 20) - (dup_count * 25)
+        if score < 0 { score = 0 }
+
+        io.println("--------------------------------------------------------------------------------")
+        io.println("Total analyzed secrets        : {entries.len()}")
+        io.println("Weak password secrets         : {weak_count}")
+        io.println("Reused passwords              : {dup_count}")
+        io.println("Average entropy               : {avg_entropy} bits")
+        io.println("================================================================================")
+        io.println("Vault health score : {score} / 100")
+        if score >= 80 {
+            io.println(UiColor.bold_green("Overall rating : EXCELLENT"))
+        } else if score >= 50 {
+            io.println(UiColor.yellow("Overall rating : FAIR - Review reported alerts"))
+        } else {
+            io.println(UiColor.bold_red("Overall rating : CRITICAL - Passwords need renewal"))
+        }
+        io.println("================================================================================")
+        return true
+    }
+
+    static fn cmd_export(vault_path : string, export_path : string, override_pw : string) -> bool {
+        if export_path.len() == 0 {
+            io.eprintln("Error: Export file path is required.")
+            return false
+        }
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Vault is not initialized: " + vault_path)
+            storage.close()
+            return false
+        }
+
+        var pw : string = VaultCommands.prompt_password("Vault master password: ", override_pw)
+        var verify : VerifyResult = storage.verify_master_password(pw)
+        if not verify.ok {
+            io.eprintln("Error: " + verify.error_message)
+            storage.close()
+            return false
+        }
+
+        if verify.signing_privkey.len() == 0 {
+            io.eprintln("Error: Ed25519 signing private key unavailable.")
+            storage.close()
+            return false
+        }
+
+        var entries : array<RawEntryRecord, 0> = storage.list_all_entries()
+        var folders : array<FolderItem, 0> = storage.list_folders()
+        storage.close()
+
+        var use_chacha : bool = (verify.cipher_algo == "chacha")
+
+        var payload_root : encoding.json.JsonValue = encoding.json.json_object()
+
+        var folders_arr : encoding.json.JsonValue = encoding.json.json_array()
+        var i : int32 = 0
+        while i < folders.len() {
+            var f : FolderItem = folders[i]
+            var f_obj : encoding.json.JsonValue = encoding.json.json_object()
+            f_obj.set("id", encoding.json.json_string(f.id))
+            f_obj.set("parent_id", encoding.json.json_string(f.parent_id))
+            f_obj.set("name", encoding.json.json_string(f.name))
+            f_obj.set("created_at", encoding.json.json_string(f.created_at))
+            f_obj.set("updated_at", encoding.json.json_string(f.updated_at))
+            folders_arr.push(f_obj)
+            i = i + 1
+        }
+        payload_root.set("folders", folders_arr)
+
+        var entries_arr : encoding.json.JsonValue = encoding.json.json_array()
+        i = 0
+        while i < entries.len() {
+            var e : RawEntryRecord = entries[i]
+            var aad : string = e.id + ":" + e.title
+            var raw_json : string = ""
+            try {
+                raw_json = CryptoEngine.open_secret(verify.data_key, e.nonce, e.encrypted_payload, aad, use_chacha)
+            } catch {}
+
+            var e_obj : encoding.json.JsonValue = encoding.json.json_object()
+            e_obj.set("id", encoding.json.json_string(e.id))
+            e_obj.set("folder_id", encoding.json.json_string(e.folder_id))
+            e_obj.set("title", encoding.json.json_string(e.title))
+            e_obj.set("secret_type", encoding.json.json_string(e.secret_type))
+            e_obj.set("favorite", encoding.json.json_bool(e.favorite))
+            e_obj.set("created_at", encoding.json.json_string(e.created_at))
+            e_obj.set("updated_at", encoding.json.json_string(e.updated_at))
+            e_obj.set("secret_data", encoding.json.json_string(raw_json))
+            entries_arr.push(e_obj)
+            i = i + 1
+        }
+        payload_root.set("entries", entries_arr)
+
+        var payload_str : string = encoding.json.stringify(payload_root)
+
+        var sig_bytes : array<uint8, 0> = CryptoEngine.sign_message(verify.signing_privkey, payload_str)
+        var sig_hex : string = encoding.codecs.hex_encode(sig_bytes)
+
+        var export_root : encoding.json.JsonValue = encoding.json.json_object()
+        export_root.set("format", encoding.json.json_string("vault_backup_v1"))
+        export_root.set("exported_at", encoding.json.json_string("2026-10-15T15:55:00Z"))
+        export_root.set("public_key", encoding.json.json_string(verify.signing_pubkey_hex))
+        export_root.set("signature", encoding.json.json_string(sig_hex))
+        export_root.set("payload", encoding.json.json_string(payload_str))
+
+        var export_content : string = encoding.json.stringify_pretty(export_root, 2)
+        try {
+            io.file.write_file(export_path, export_content)
+        } catch {
+            io.eprintln("Error writing export file: " + export_path)
+            return false
+        }
+
+        io.println("[OK] Secure export succeeded to: " + export_path)
+        io.println("     Ed25519 public key  : " + verify.signing_pubkey_hex)
+        io.println("     Digital signature   : " + sig_hex.substring(0, 24) + "...")
+        io.println("     Total folders       : {folders.len()}")
+        io.println("     Total secrets       : {entries.len()}")
+        return true
+    }
+
+    static fn cmd_import(vault_path : string, backup_path : string, override_pw : string) -> bool {
+        if not fs.exists(backup_path) {
+            io.eprintln("Error: Backup file not found: " + backup_path)
+            return false
+        }
+
+        var content : string = ""
+        try {
+            content = io.file.read_file(backup_path)
+        } catch {
+            io.eprintln("Error: Unable to read backup file.")
+            return false
+        }
+
+        var doc : encoding.json.JsonValue = encoding.json.json_null()
+        try {
+            doc = encoding.json.parse(content)
+        } catch {
+            io.eprintln("Error: Invalid JSON format in backup file.")
+            return false
+        }
+
+        if not doc.is_object() or not doc.has("format") or doc.get("format").as_string() != "vault_backup_v1" {
+            io.eprintln("Error: Missing or invalid vault_backup_v1 format header.")
+            return false
+        }
+
+        var pub_hex : string = doc.get("public_key").as_string()
+        var sig_hex : string = doc.get("signature").as_string()
+        var payload_str : string = doc.get("payload").as_string()
+
+        var pub_bytes : array<uint8, 0> = encoding.codecs.hex_decode(pub_hex)
+        var sig_bytes : array<uint8, 0> = encoding.codecs.hex_decode(sig_hex)
+
+        var sig_ok : bool = CryptoEngine.verify_signature(pub_bytes, payload_str, sig_bytes)
+        if not sig_ok {
+            io.eprintln("SECURITY ERROR: Invalid Ed25519 digital signature! File altered or corrupted.")
+            return false
+        }
+
+        io.println("[VERIFIED] Ed25519 signature is authentic.")
+
+        var storage : VaultStorage = VaultStorage.open(vault_path)
+        if not storage.is_initialized() {
+            io.eprintln("Error: Target vault must be initialized first.")
+            storage.close()
+            return false
+        }
+
+        var pw : string = VaultCommands.prompt_password("Vault master password: ", override_pw)
+        var verify : VerifyResult = storage.verify_master_password(pw)
+        if not verify.ok {
+            io.eprintln("Error: " + verify.error_message)
+            storage.close()
+            return false
+        }
+
+        var payload_doc : encoding.json.JsonValue = encoding.json.parse(payload_str)
+        var use_chacha : bool = (verify.cipher_algo == "chacha")
+
+        var imported_folders : int32 = 0
+        var imported_entries : int32 = 0
+
+        if payload_doc.has("folders") and payload_doc.get("folders").is_array() {
+            var f_arr : encoding.json.JsonValue = payload_doc.get("folders")
+            var i : int32 = 0
+            while i < f_arr.len() {
+                var fo : encoding.json.JsonValue = f_arr.at(i)
+                var f_id : string = fo.get("id").as_string()
+                var f_pid : string = fo.get("parent_id").as_string()
+                var f_name : string = fo.get("name").as_string()
+                var f_cat : string = fo.get("created_at").as_string()
+                var f_uat : string = fo.get("updated_at").as_string()
+                if storage.insert_folder(f_id, f_pid, f_name, f_cat, f_uat) {
+                    imported_folders = imported_folders + 1
+                }
+                i = i + 1
+            }
+        }
+
+        if payload_doc.has("entries") and payload_doc.get("entries").is_array() {
+            var e_arr : encoding.json.JsonValue = payload_doc.get("entries")
+            var i : int32 = 0
+            while i < e_arr.len() {
+                var eo : encoding.json.JsonValue = e_arr.at(i)
+                var e_id : string = eo.get("id").as_string()
+                var e_fid : string = eo.get("folder_id").as_string()
+                var e_title : string = eo.get("title").as_string()
+                var e_type : string = eo.get("secret_type").as_string()
+                var e_fav : bool = eo.get("favorite").as_bool()
+                var e_cat : string = eo.get("created_at").as_string()
+                var e_uat : string = eo.get("updated_at").as_string()
+                var e_sec : string = eo.get("secret_data").as_string()
+
+                var aad : string = e_id + ":" + e_title
+                var enc : EncryptedData = CryptoEngine.seal_secret(verify.data_key, e_sec, aad, use_chacha)
+
+                if storage.insert_entry(e_id, e_fid, e_title, e_type, enc.nonce, enc.ciphertext, e_fav, e_cat, e_uat) {
+                    imported_entries = imported_entries + 1
+                }
+                i = i + 1
+            }
+        }
+
+        storage.close()
+
+        io.println("[OK] Restore completed successfully:")
+        io.println("     Restored folders : {imported_folders}")
+        io.println("     Restored secrets : {imported_entries}")
+        return true
+    }
+}

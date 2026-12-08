@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Notes - An assistant that keeps the notes through the server's tools
+// ===========================================================================
+
+module notes
+
+import root
+import stdext
+import encoding.json
+import ai
+import ai.testing
+import mcp
+
+fn one_arg(key : string, value : string) -> encoding.json.JsonValue {
+    var o : encoding.json.JsonValue = encoding.json.json_object()
+    o.set(key, encoding.json.json_string(value))
+    return o
+}
+
+/#
+A model that plays one fixed turn: it looks the notes up, writes `text` down,
+and says so. It stands for a real model, which a provider package gives
+(`ai.anthropic`…): the loop and the tools are the same.
+#/
+export fn scripted_model(text : string) -> ai.testing.MockModel {
+    var model : ai.testing.MockModel = ai.testing.MockModel()
+    model.add_tool_call("find_notes", one_arg("word", ""))
+    model.add_tool_call("add_note", one_arg("text", text))
+    model.add_text("I read your notes and wrote this one down: " + text)
+    return model
+}
+
+/#
+Runs one turn of an assistant whose tools are the server's: the MCP tools of a
+connected client are `ai.Tool`s, given to the loop as they are.
+@returns The assistant's answer.
+#/
+export fn ask(var model : ai.Model, var conn : mcp.Client, question : string) -> string {
+    var loop : ai.AgentLoop = ai.AgentLoop(model, "You keep the user's notes with the tools you are given.")
+    loop.add_tools(conn.tools())
+    val turn : struct ai.TurnResult = loop.run(question)
+    return ai.turn_status_name(turn.status) + ": " + turn.text
+}

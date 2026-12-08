@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Protocol Unit Tests - Module broker
+// ===========================================================================
+
+program protocol_test
+
+import test
+import broker
+import hash
+
+fn test_frame_factories() {
+    var f_pub : broker.Frame = broker.Frame.publish_frame(1001, "sensors/temp", [65, 66, 67], 1)
+    test.assert_true(f_pub.packet_type == enum broker.PacketType.PUBLISH)
+    test.assert_true(f_pub.topic == "sensors/temp")
+    test.assert_true(f_pub.sequence_id == 1001)
+    test.assert_true(f_pub.payload_as_string() == "ABC")
+    test.assert_true(f_pub.flags == 1)
+
+    var f_sub : broker.Frame = broker.Frame.subscribe_frame(1002, "sensors/#")
+    test.assert_true(f_sub.packet_type == enum broker.PacketType.SUBSCRIBE)
+    test.assert_true(f_sub.topic == "sensors/#")
+    test.assert_true(f_sub.sequence_id == 1002)
+
+    var f_ack : broker.Frame = broker.Frame.ack_frame(1001)
+    test.assert_true(f_ack.packet_type == enum broker.PacketType.ACK)
+    test.assert_true(f_ack.sequence_id == 1001)
+
+    var f_conn : broker.Frame = broker.Frame.connect_frame("client-alpha")
+    test.assert_true(f_conn.packet_type == enum broker.PacketType.CONNECT)
+    test.assert_true(f_conn.payload_as_string() == "client-alpha")
+
+    var f_ping : broker.Frame = broker.Frame.ping_frame()
+    test.assert_true(f_ping.packet_type == enum broker.PacketType.PING)
+}
+
+fn test_encode_decode_roundtrip() {
+    var original : broker.Frame = broker.Frame.create_string(
+        enum broker.PacketType.PUBLISH,
+        "telemetry/engine/rpm",
+        "{{\"rpm\": 4200, \"temp\": 92.5}}",
+        884422,
+        1
+    )
+
+    var encoded : array<uint8, 0> = broker.FrameCodec.encode(original)
+    test.assert_true(encoded.len() > broker.FIXED_HEADER_SIZE)
+
+    var decoded : broker.Frame = broker.FrameCodec.decode(encoded)
+    test.assert_true(decoded.packet_type == enum broker.PacketType.PUBLISH)
+    test.assert_true(decoded.topic == "telemetry/engine/rpm")
+    test.assert_true(decoded.sequence_id == 884422)
+    test.assert_true(decoded.flags == 1)
+    test.assert_true(decoded.payload_as_string() == "{{\"rpm\": 4200, \"temp\": 92.5}}")
+    test.assert_true(decoded.checksum == hash.crc32(decoded.payload))
+}
+
+fn test_empty_payload_roundtrip() {
+    var original : broker.Frame = broker.Frame.subscribe_frame(42, "orders/+")
+    var encoded : array<uint8, 0> = broker.FrameCodec.encode(original)
+    var decoded : broker.Frame = broker.FrameCodec.decode(encoded)
+
+    test.assert_true(decoded.packet_type == enum broker.PacketType.SUBSCRIBE)
+    test.assert_true(decoded.topic == "orders/+")
+    test.assert_true(decoded.sequence_id == 42)
+    test.assert_true(decoded.payload.len() == 0)
+}
+
+fn test_crc32_corruption_detection() {
+    var original : broker.Frame = broker.Frame.create_string(
+        enum broker.PacketType.MESSAGE,
+        "critical/alert",
+        "STATUS_NORMAL",
+        99,
+        0
+    )
+
+    var encoded : array<uint8, 0> = broker.FrameCodec.encode(original)
+
+    // Corrupt the last byte of the payload
+    var last_idx : int32 = encoded.len() - 1
+    encoded[last_idx] = encoded[last_idx] ^ 0xFF
+
+    var caught_error : bool = false
+    try {
+        _ = broker.FrameCodec.decode(encoded)
+    } catch (e : broker.FrameException) {
+        caught_error = true
+    }
+    test.assert_true(caught_error)
+}
+
+fn test_invalid_magic_header() {
+    var original : broker.Frame = broker.Frame.ping_frame()
+    var encoded : array<uint8, 0> = broker.FrameCodec.encode(original)
+
+    // Corrupt magic header byte
+    encoded[0] = 0x00
+
+    var caught_error : bool = false
+    try {
+        _ = broker.FrameCodec.decode(encoded)
+    } catch (e : broker.FrameException) {
+        caught_error = true
+    }
+    test.assert_true(caught_error)
+}
+
+fn test_truncated_buffer() {
+    var original : broker.Frame = broker.Frame.create_string(
+        enum broker.PacketType.PUBLISH,
+        "a/b/c",
+        "data-payload",
+        1,
+        0
+    )
+    var encoded : array<uint8, 0> = broker.FrameCodec.encode(original)
+
+    // Truncate to less than fixed header size
+    var truncated : array<uint8, 0> = []
+    var i : int32 = 0
+    while i < 10 {
+        truncated.append(encoded[i])
+        i = i + 1
+    }
+
+    var caught_error : bool = false
+    try {
+        _ = broker.FrameCodec.decode(truncated)
+    } catch (e : broker.FrameException) {
+        caught_error = true
+    }
+    test.assert_true(caught_error)
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("frame_factories", test_frame_factories)
+    runner.add("encode_decode_roundtrip", test_encode_decode_roundtrip)
+    runner.add("empty_payload_roundtrip", test_empty_payload_roundtrip)
+    runner.add("crc32_corruption_detection", test_crc32_corruption_detection)
+    runner.add("invalid_magic_header", test_invalid_magic_header)
+    runner.add("truncated_buffer", test_truncated_buffer)
+    return runner.run_and_report()
+}

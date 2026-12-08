@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Notes - Executable Entry Point
+// ===========================================================================
+
+program main
+
+import notes
+
+fn main() -> int32 {
+    return notes.run()
+}

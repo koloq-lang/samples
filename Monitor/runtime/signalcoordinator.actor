@@ -1,0 +1,18 @@
+# Supervision of monitor.SignalCoordinator, shipped with the package
+# (Koloq guide, chapter 44). koloq build checks this file as the VM reads
+# it and deploys it into target/<profile>/runtime/monitor/, where the VM
+# finds it next to the program; a deployment replaces it with
+# KOLOQ_RUNTIME_DIR.
+
+[actor]
+class = "monitor.SignalCoordinator"   # qualified as in the code
+call_wait_timeout = "2s"             # a `=>` to it gives up after 2 s
+
+[supervision]
+strategy = "one-for-one"
+max_restarts = 3                        # at most 3 restarts...
+within = "1min"                     # ...a minute
+
+[restart]
+policy = "on-failure"                   # restart after a crash, not after a stop
+backoff = "none"

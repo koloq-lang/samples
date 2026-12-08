@@ -1,0 +1,16 @@
+[package]
+name = "monitor"
+version = "0.1.0"
+edition = 1
+language = "kq"
+targets = [
+    "kqx",
+    "kqs",
+]
+description = "Real-time system monitoring server and telemetry dashboard built with Koloq"
+# The heap the program needs, written into its .kqx: `kqvm` and `koloq run`
+# use it with no option (a deployment can give more, never less).
+heap-size = "64M"
+
+[resolution]
+allow_global_libs = false

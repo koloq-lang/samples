@@ -1,0 +1,185 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Monitor - Alert Engine & HTML Templating
+// ===========================================================================
+
+module monitor
+
+import template
+import encoding.json
+
+export class AlertEvent {
+    var metric_name   : string
+    var level         : string
+    var is_critical   : bool
+    var current_val   : string
+    var threshold_val : string
+    var hostname      : string
+    var timestamp     : string
+    var html_report   : string
+
+    fn init(metric_name : string, level : string, is_critical : bool, current_val : string, threshold_val : string, hostname : string, timestamp : string, html_report : string) {
+        self.metric_name = metric_name
+        self.level = level
+        self.is_critical = is_critical
+        self.current_val = current_val
+        self.threshold_val = threshold_val
+        self.hostname = hostname
+        self.timestamp = timestamp
+        self.html_report = html_report
+    }
+
+    fn summary() -> string {
+        var prefix : string = "[WARN]"
+        if self.is_critical {
+            prefix = "[CRIT]"
+        }
+        return prefix + " " + self.metric_name + " on " + self.hostname + ": " + self.current_val + " (threshold: " + self.threshold_val + ")"
+    }
+}
+
+export class AlertEngine {
+    var cpu_warning   : float64
+    var cpu_critical  : float64
+    var mem_warning   : float64
+    var mem_critical  : float64
+    var disk_warning  : float64
+    var disk_critical : float64
+    var _template     : template.Template
+
+    fn init() var {
+        self.cpu_warning = 85.0
+        self.cpu_critical = 95.0
+        self.mem_warning = 90.0
+        self.mem_critical = 95.0
+        self.disk_warning = 90.0
+        self.disk_critical = 95.0
+        self.load_default_template()
+    }
+
+    fn load_default_template() var {
+        var obraces : string = "{{}}"
+        var o : string = "@" + obraces[0:1]
+        var c : string = obraces[1:2]
+        var tpl : string = "<div class=\"alert-card alert-" + o + " level " + c + "\">\n" +
+            "  <h3>Alert Triggered on " + o + " hostname " + c + "</h3>\n" +
+            "  <p><strong>Metric:</strong> " + o + " metric_name " + c + "</p>\n" +
+            "  <p><strong>Current Value:</strong> " + o + " current_val " + c + " (Threshold: " + o + " threshold_val " + c + ")</p>\n" +
+            "  <p><strong>Timestamp:</strong> " + o + " timestamp " + c + "</p>\n" +
+            "  " + o + " if is_critical " + c + "\n" +
+            "  <div class=\"badge-critical\">ACTION REQUIRED IMMEDIATELY</div>\n" +
+            "  " + o + " else " + c + "\n" +
+            "  <div class=\"badge-warning\">MONITORING WARNING</div>\n" +
+            "  " + o + " end " + c + "\n" +
+            "  <h4>Top Resource Consumers:</h4>\n" +
+            "  <ul>\n" +
+            "    " + o + " for proc in top_processes " + c + "\n" +
+            "    <li>PID " + o + " proc.pid " + c + " - " + o + " proc.command " + c + " (" + o + " proc.usage " + c + "%)</li>\n" +
+            "    " + o + " end " + c + "\n" +
+            "  </ul>\n" +
+            "</div>"
+        self._template = template.compile(tpl)
+        self._template.set_escape(template.EscapeMode.HTML)
+    }
+
+    fn set_template(tpl_str : string) var {
+        self._template = template.compile(tpl_str)
+        self._template.set_escape(template.EscapeMode.HTML)
+    }
+
+    fn set_thresholds(cpu_w : float64, cpu_c : float64, mem_w : float64, mem_c : float64, disk_w : float64, disk_c : float64) var {
+        self.cpu_warning = cpu_w
+        self.cpu_critical = cpu_c
+        self.mem_warning = mem_w
+        self.mem_critical = mem_c
+        self.disk_warning = disk_w
+        self.disk_critical = disk_c
+    }
+
+    fn render_html(level : string, is_critical : bool, metric_name : string, current_val : string, threshold_val : string, hostname : string, timestamp : string, top_procs : array<ProcessEntry, 0>) -> string {
+        var ctx : encoding.json.JsonValue = encoding.json.json_object()
+        ctx.set("level", encoding.json.json_string(level))
+        ctx.set("is_critical", encoding.json.json_bool(is_critical))
+        ctx.set("metric_name", encoding.json.json_string(metric_name))
+        ctx.set("current_val", encoding.json.json_string(current_val))
+        ctx.set("threshold_val", encoding.json.json_string(threshold_val))
+        ctx.set("hostname", encoding.json.json_string(hostname))
+        ctx.set("timestamp", encoding.json.json_string(timestamp))
+
+        var procs_arr : encoding.json.JsonValue = encoding.json.json_array()
+        var i : int32 = 0
+        while i < top_procs.len() and i < 5 {
+            var p : ProcessEntry = top_procs[i]
+            var item : encoding.json.JsonValue = encoding.json.json_object()
+            item.set("pid", encoding.json.json_int(p.pid))
+            item.set("command", encoding.json.json_string(p.command))
+            item.set("usage", encoding.json.json_float(p.cpu_percent))
+            procs_arr.push(item)
+            i = i + 1
+        }
+        ctx.set("top_processes", procs_arr)
+
+        return self._template.render(ctx)
+    }
+
+    fn evaluate(frame : TelemetryFrame, host : HostInfo) -> array<AlertEvent, 0> {
+        var events : array<AlertEvent, 0> = []
+
+        // 1. Evaluate CPU
+        var cpu_pct : float64 = frame.cpu.usage_percent
+        if cpu_pct >= self.cpu_warning {
+            var is_crit : bool = cpu_pct >= self.cpu_critical
+            var lvl : string = "warning"
+            var thresh : float64 = self.cpu_warning
+            if is_crit {
+                lvl = "critical"
+                thresh = self.cpu_critical
+            }
+            var cur_s : string = "{cpu_pct}%"
+            var thr_s : string = "{thresh}%"
+            var html : string = self.render_html(lvl, is_crit, "CPU Usage", cur_s, thr_s, host.hostname, frame.timestamp_utc, frame.top_processes)
+            events.append(AlertEvent("CPU Usage", lvl, is_crit, cur_s, thr_s, host.hostname, frame.timestamp_utc, html))
+        }
+
+        // 2. Evaluate Memory
+        var mem_pct : float64 = frame.memory.usage_percent
+        if mem_pct >= self.mem_warning {
+            var is_crit_mem : bool = mem_pct >= self.mem_critical
+            var lvl_mem : string = "warning"
+            var thresh_mem : float64 = self.mem_warning
+            if is_crit_mem {
+                lvl_mem = "critical"
+                thresh_mem = self.mem_critical
+            }
+            var cur_mem_s : string = "{mem_pct}%"
+            var thr_mem_s : string = "{thresh_mem}%"
+            var html_mem : string = self.render_html(lvl_mem, is_crit_mem, "Memory Usage", cur_mem_s, thr_mem_s, host.hostname, frame.timestamp_utc, frame.top_processes)
+            events.append(AlertEvent("Memory Usage", lvl_mem, is_crit_mem, cur_mem_s, thr_mem_s, host.hostname, frame.timestamp_utc, html_mem))
+        }
+
+        // 3. Evaluate Disks
+        var d_idx : int32 = 0
+        while d_idx < frame.disks.len() {
+            var d : DiskSnapshot = frame.disks[d_idx]
+            var disk_pct : float64 = d.usage_percent
+            if disk_pct >= self.disk_warning {
+                var is_crit_d : bool = disk_pct >= self.disk_critical
+                var lvl_d : string = "warning"
+                var thresh_d : float64 = self.disk_warning
+                if is_crit_d {
+                    lvl_d = "critical"
+                    thresh_d = self.disk_critical
+                }
+                var cur_d_s : string = "{disk_pct}%"
+                var thr_d_s : string = "{thresh_d}%"
+                var label : string = "Disk Usage (" + d.path + ")"
+                var html_d : string = self.render_html(lvl_d, is_crit_d, label, cur_d_s, thr_d_s, host.hostname, frame.timestamp_utc, frame.top_processes)
+                events.append(AlertEvent(label, lvl_d, is_crit_d, cur_d_s, thr_d_s, host.hostname, frame.timestamp_utc, html_d))
+            }
+            d_idx = d_idx + 1
+        }
+
+        return events
+    }
+}

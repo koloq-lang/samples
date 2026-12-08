@@ -1,0 +1,197 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Language selector window (interactive tui.Table component)
+// ===========================================================================
+
+program money
+
+import tui
+import term
+
+class LanguageOption {
+    var code : string
+    var name : string
+    var is_active : bool
+
+    fn init(code : string, name : string, is_active : bool) var {
+        self.code = code
+        self.name = name
+        self.is_active = is_active
+    }
+}
+
+class LanguagesView extends tui.Widget {
+    var table : tui.Table
+    var options : array<LanguageOption, 0>
+    var title : string
+    var current_code : string
+
+    fn init() var {
+        super.init(true)
+        self.title = "Language Selector"
+        self.current_code = "en"
+
+        var headers : array<string, 0> = ["Status", "Code", "Language"]
+        var widths : array<tui.Constraint, 0> = [
+            tui.Constraint.fixed(14),
+            tui.Constraint.fixed(10),
+            tui.Constraint.fill(1)
+        ]
+
+        self.table = tui.Table(headers, widths)
+        self.table.set_column_alignment(0, tui.Alignment.CENTER)
+        self.table.set_column_alignment(1, tui.Alignment.CENTER)
+        self.table.set_column_alignment(2, tui.Alignment.LEFT)
+        self.table.set_column_separator("│")
+
+        var sel_st : tui.Style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        self.table.set_selected_style(sel_st)
+
+        self.load_options("en")
+    }
+
+    fn load_options(active_lang : string) var {
+        self.current_code = active_lang
+        self.options = []
+        self.options.append(LanguageOption("en", "English", active_lang == "en"))
+        self.options.append(LanguageOption("fr", "Français (French)", active_lang == "fr"))
+        self.options.append(LanguageOption("es", "Español (Spanish)", active_lang == "es"))
+        self.options.append(LanguageOption("it", "Italiano (Italian)", active_lang == "it"))
+        self.options.append(LanguageOption("de", "Deutsch (German)", active_lang == "de"))
+
+        self.table.clear()
+        var i : int32 = 0
+        var sel_idx : int32 = 0
+        while i < self.options.len() {
+            var opt : LanguageOption = self.options[i]
+            var mark : string = "[ ]"
+            if opt.is_active {
+                mark = "[*] Active"
+                if self.current_code == "fr" { mark = "[*] Actif" }
+                else if self.current_code == "es" { mark = "[*] Activo" }
+                else if self.current_code == "it" { mark = "[*] Attivo" }
+                else if self.current_code == "de" { mark = "[*] Aktiv" }
+                sel_idx = i
+            }
+            var c_code : string = "EN"
+            if opt.code == "fr" { c_code = "FR" }
+            else if opt.code == "es" { c_code = "ES" }
+            else if opt.code == "it" { c_code = "IT" }
+            else if opt.code == "de" { c_code = "DE" }
+            var row : array<string, 0> = [mark, c_code, opt.name]
+            self.table.add_row(row)
+            i = i + 1
+        }
+        self.table.selected_index = sel_idx
+    }
+
+    fn update_headers(i18n : I18n) var {
+        self.current_code = i18n.get_language()
+        var headers : array<string, 0> = [
+            i18n.t("th.status"),
+            i18n.t("th.code"),
+            i18n.t("th.language")
+        ]
+        self.table.set_headers(headers)
+        self.load_options(self.current_code)
+        self.is_dirty = true
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var title_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var hotkey_bracket_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+
+        // 1. Fill the background
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 1
+        var max_w : int32 = area.width - 2
+        if max_w <= 0 { return }
+
+        // 2. Title
+        buf.set_string(start_x, area.y, "=== " + self.title + " ===", title_style, max_w)
+
+        // 3. Standard tui.Table
+        var table_rect : tui.Rect = tui.Rect(start_x, area.y + 2, max_w, area.height - 4)
+        if table_rect.height > 0 and table_rect.width > 0 {
+            self.table.render(table_rect, buf)
+        }
+
+        // 4. Command bar, adapted to the width
+        if area.height >= 3 {
+            var cmd_y : int32 = area.y + area.height - 1
+            var end_x : int32 = area.x + area.width - 1
+            var cur_c : int32 = start_x
+
+            // [Enter] Select
+            if cur_c + 7 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[Enter]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 7
+                var lbl_ent : string = " Select  "
+                if self.current_code == "fr" { lbl_ent = " Sélectionner  " }
+                else if self.current_code == "es" { lbl_ent = " Seleccionar  " }
+                else if self.current_code == "it" { lbl_ent = " Seleziona  " }
+                else if self.current_code == "de" { lbl_ent = " Auswählen  " }
+                if max_w < 44 { lbl_ent = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_ent, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_ent.len()
+            }
+        }
+    }
+
+    fn activate_selected_language() var {
+        var idx : int32 = self.table.selected_index
+        if idx >= 0 and idx < self.options.len() {
+            var opt : LanguageOption = self.options[idx]
+            DesktopActions.switch_language_code = opt.code
+            DesktopActions.switch_language_requested = true
+        }
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.ENTER {
+                self.activate_selected_language()
+                return true
+            }
+        }
+        if self.table.handle_event(ev) {
+            if self.table.is_activated {
+                self.table.is_activated = false
+                self.activate_selected_language()
+            }
+            self.is_dirty = true
+            return true
+        }
+        return false
+    }
+}
+
+class LanguagesWindow {
+    var win : tui.Window
+    var view : LanguagesView
+
+    fn init() var {
+        self.win = tui.Window("", tui.Rect(6, 4, 68, 15))
+        self.view = LanguagesView()
+        self.win.set_content(cast<tui.Widget>(self.view))
+    }
+
+    fn update_text(i18n : I18n) var {
+        self.win.title = i18n.t("win.languages.title")
+        self.view.title = i18n.t("win.languages.title")
+        self.view.update_headers(i18n)
+        self.view.is_dirty = true
+    }
+
+    static fn create(i18n : I18n) -> LanguagesWindow {
+        var w : LanguagesWindow = LanguagesWindow()
+        w.update_text(i18n)
+        return w
+    }
+}

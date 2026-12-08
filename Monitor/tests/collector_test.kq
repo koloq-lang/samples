@@ -1,0 +1,94 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Unit Tests - System Collector & Metrics Introspection
+// ===========================================================================
+
+program collector_test
+
+import test
+import monitor
+
+fn test_host_info() {
+    var col : monitor.SystemCollector = monitor.SystemCollector()
+    var host : monitor.HostInfo = col.collect_host_info()
+
+    test.assert_true(host.hostname.len() > 0)
+    test.assert_true(host.cpu_cores >= 1)
+    test.assert_true(host.total_ram > 0)
+    test.assert_true(host.user_name.len() > 0)
+    test.assert_true(host.page_size > 0)
+
+    var json_str : string = host.to_json()
+    test.assert_true(json_str.contains("hostname"))
+    test.assert_true(json_str.contains("cpu_cores"))
+    test.assert_true(json_str.contains("total_ram"))
+}
+
+fn test_memory_snapshot() {
+    var col : monitor.SystemCollector = monitor.SystemCollector()
+    var mem : monitor.MemorySnapshot = col.collect_memory()
+
+    test.assert_true(mem.total_bytes > 0)
+    test.assert_true(mem.available_bytes >= 0)
+    test.assert_true(mem.used_bytes >= 0)
+    test.assert_true(mem.usage_percent >= 0.0 and mem.usage_percent <= 100.0)
+
+    var json_str : string = mem.to_json()
+    test.assert_true(json_str.contains("total_bytes"))
+    test.assert_true(json_str.contains("usage_percent"))
+}
+
+fn test_disk_snapshot() {
+    var col : monitor.SystemCollector = monitor.SystemCollector()
+    var disk : monitor.DiskSnapshot = col.collect_disk("/")
+
+    test.assert_true(disk.path == "/")
+    test.assert_true(disk.total_bytes > 0)
+    test.assert_true(disk.free_bytes >= 0)
+    test.assert_true(disk.usage_percent >= 0.0 and disk.usage_percent <= 100.0)
+
+    var json_str : string = disk.to_json()
+    test.assert_true(json_str.contains("path"))
+    test.assert_true(json_str.contains("total_bytes"))
+}
+
+fn test_cpu_snapshot() {
+    var col : monitor.SystemCollector = monitor.SystemCollector()
+    var cpu : monitor.CpuSnapshot = col.collect_cpu([])
+
+    test.assert_true(cpu.cores >= 1)
+    test.assert_true(cpu.usage_percent >= 0.0 and cpu.usage_percent <= 100.0)
+
+    var json_str : string = cpu.to_json()
+    test.assert_true(json_str.contains("cores"))
+    test.assert_true(json_str.contains("usage_percent"))
+}
+
+fn test_telemetry_frame() {
+    var col : monitor.SystemCollector = monitor.SystemCollector()
+    var frame : monitor.TelemetryFrame = col.collect_telemetry("/")
+
+    test.assert_true(frame.timestamp_utc.len() > 0)
+    test.assert_true(frame.uptime_seconds >= 0)
+    test.assert_true(frame.disks.len() == 1)
+    test.assert_true(frame.cpu.cores >= 1)
+    test.assert_true(frame.memory.total_bytes > 0)
+
+    var json_str : string = frame.to_json()
+    test.assert_true(json_str.contains("timestamp"))
+    test.assert_true(json_str.contains("cpu"))
+    test.assert_true(json_str.contains("memory"))
+    test.assert_true(json_str.contains("disks"))
+    test.assert_true(json_str.contains("top_processes"))
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("host_info", test_host_info)
+    runner.add("memory_snapshot", test_memory_snapshot)
+    runner.add("disk_snapshot", test_disk_snapshot)
+    runner.add("cpu_snapshot", test_cpu_snapshot)
+    runner.add("telemetry_frame", test_telemetry_frame)
+    return runner.run_and_report()
+}

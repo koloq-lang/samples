@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+program key_sniffer
+
+import io
+import term
+
+fn main() -> int32 {
+    io.println("=== Koloq Key Sniffer ===")
+    io.println("Press any key to inspect (Ctrl-C or 'q' to quit)...")
+
+    var guard : term.RawModeGuard = term.enable_raw_mode()
+
+    var running : bool = true
+    while running {
+        var ev : term.KeyEvent = term.read_key(-1)
+        var raw : string = ev.text
+        var s : string = "RAW len=" + raw.len().to_string() + " bytes=["
+        var i : int32 = 0
+        while i < raw.len() {
+            var b : int32 = cast<int32>(raw[i])
+            s = s + b.to_string()
+            if i + 1 < raw.len() {
+                s = s + ", "
+            }
+            i = i + 1
+        }
+        var ctrl_s : string = "false"
+        if ev.ctrl { ctrl_s = "true" }
+        var alt_s : string = "false"
+        if ev.alt { alt_s = "true" }
+        s = s + "] key_id=" + (cast<int32>(ev.key)).to_string() + " ch='" + cast<string>(ev.ch) + "' ctrl=" + ctrl_s + " alt=" + alt_s
+        io.println(s)
+
+        if ev.key == term.Key.CTRL_C or ev.ch == 'q' {
+            running = false
+        }
+    }
+
+    guard.exit()
+    return 0
+}

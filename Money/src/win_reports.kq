@@ -1,0 +1,784 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Financial reports and charts window
+// ===========================================================================
+
+program money
+
+import io
+import io.file
+import tui
+import term
+
+class ReportsCategoryItem {
+    var cat_id : string
+    var cat_name : string
+    var amount : float64
+    var percent : float64
+
+    fn init(cat_id : string, cat_name : string, amount : float64, percent : float64) var {
+        self.cat_id = cat_id
+        self.cat_name = cat_name
+        self.amount = amount
+        self.percent = percent
+    }
+}
+
+class ReportsAccountItem {
+    var acc_id : string
+    var acc_name : string
+    var acc_type : string
+    var currency : string
+    var balance : float64
+    var percent : float64
+
+    fn init(acc_id : string, acc_name : string, acc_type : string, curr : string, bal : float64, pct : float64) var {
+        self.acc_id = acc_id
+        self.acc_name = acc_name
+        self.acc_type = acc_type
+        self.currency = curr
+        self.balance = bal
+        self.percent = pct
+    }
+}
+
+class ReportsView extends tui.Widget {
+    var desk : tui.Desktop
+    var wallet : WalletDocument
+    var i18n : I18n
+    var has_context : bool = false
+
+    var selected_report : int32 = 0 // 0: expenses by category, 1: cash flow, 2: assets & accounts
+    var period_filter : int32 = 0   // 0: this month, 1: this year, 2: all time
+    var export_msg : string = ""
+
+    fn init() var {
+        super.init(true)
+        self.selected_report = 0
+        self.period_filter = 0
+        self.export_msg = ""
+    }
+
+    fn set_context(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n) var {
+        self.desk = desk
+        self.wallet = wallet
+        self.i18n = i18n
+        self.has_context = true
+        self.is_dirty = true
+    }
+
+    fn load_from_wallet(wallet : WalletDocument) var {
+        self.wallet = wallet
+        self.export_msg = ""
+        self.is_dirty = true
+    }
+
+    fn get_period_prefix() -> string {
+        if self.period_filter == 0 {
+            return "2026-10"
+        } else if self.period_filter == 1 {
+            return "2026"
+        }
+        return ""
+    }
+
+    fn get_period_label() -> string {
+        if not self.has_context {
+            if self.period_filter == 0 { return "This Month (10/2026)" }
+            if self.period_filter == 1 { return "This Year (2026)" }
+            return "All Time"
+        }
+        if self.period_filter == 0 {
+            return self.i18n.t("rep.period.month") + " (10/2026)"
+        } else if self.period_filter == 1 {
+            return self.i18n.t("rep.period.year") + " (2026)"
+        }
+        return self.i18n.t("rep.period.all")
+    }
+
+    fn get_category_report_data() -> array<ReportsCategoryItem, 0> {
+        var items : array<ReportsCategoryItem, 0> = []
+        if not self.has_context { return items }
+
+        var prefix : string = self.get_period_prefix()
+        var total_expense : float64 = 0.0
+
+        // 1. Amount per category
+        var c_idx : int32 = 0
+        while c_idx < self.wallet.categories.len() {
+            var cat : Category = self.wallet.categories[c_idx]
+            var cat_spent : float64 = 0.0
+
+            var t_idx : int32 = 0
+            while t_idx < self.wallet.transactions.len() {
+                var tx : Transaction = self.wallet.transactions[t_idx]
+                if tx.category_id == cat.id and tx.amount < 0.0 {
+                    if prefix == "" or tx.date.starts_with(prefix) {
+                        cat_spent = cat_spent - tx.amount
+                    }
+                }
+                t_idx = t_idx + 1
+            }
+
+            if cat_spent > 0.0 {
+                total_expense = total_expense + cat_spent
+                items.append(ReportsCategoryItem(cat.id, cat.name, cat_spent, 0.0))
+            }
+            c_idx = c_idx + 1
+        }
+
+        // 2. Percentages
+        if total_expense > 0.0 {
+            var k : int32 = 0
+            while k < items.len() {
+                items[k].percent = (items[k].amount / total_expense) * 100.0
+                k = k + 1
+            }
+        }
+
+        // 3. Sort by amount, largest first
+        var i : int32 = 0
+        while i < items.len() {
+            var j : int32 = i + 1
+            while j < items.len() {
+                if items[j].amount > items[i].amount {
+                    var tmp : ReportsCategoryItem = items[i]
+                    items[i] = items[j]
+                    items[j] = tmp
+                }
+                j = j + 1
+            }
+            i = i + 1
+        }
+
+        return items
+    }
+
+    fn get_cashflow_data() -> array<float64, 0> {
+        // [total_income, total_expense, net_balance, savings_rate]
+        var res : array<float64, 0> = [0.0, 0.0, 0.0, 0.0]
+        if not self.has_context { return res }
+
+        var prefix : string = self.get_period_prefix()
+        var income : float64 = 0.0
+        var expense : float64 = 0.0
+
+        var t_idx : int32 = 0
+        while t_idx < self.wallet.transactions.len() {
+            var tx : Transaction = self.wallet.transactions[t_idx]
+            if prefix == "" or tx.date.starts_with(prefix) {
+                if tx.kind == "INCOME" or (tx.amount > 0.0 and tx.kind != "TRANSFER") {
+                    income = income + tx.amount
+                } else if tx.kind == "EXPENSE" or (tx.amount < 0.0 and tx.kind != "TRANSFER") {
+                    expense = expense - tx.amount
+                }
+            }
+            t_idx = t_idx + 1
+        }
+
+        var net : float64 = income - expense
+        var rate : float64 = 0.0
+        if income > 0.0 and net > 0.0 {
+            rate = (net / income) * 100.0
+        }
+
+        res[0] = income
+        res[1] = expense
+        res[2] = net
+        res[3] = rate
+        return res
+    }
+
+    fn get_account_report_data() -> array<ReportsAccountItem, 0> {
+        var items : array<ReportsAccountItem, 0> = []
+        if not self.has_context { return items }
+
+        var total_assets : float64 = 0.0
+        var i : int32 = 0
+        while i < self.wallet.accounts.len() {
+            var acc : Account = self.wallet.accounts[i]
+            var bal : float64 = self.wallet.compute_account_balance(acc.id)
+            if bal > 0.0 {
+                total_assets = total_assets + bal
+            }
+            items.append(ReportsAccountItem(acc.id, acc.name, acc.kind, acc.currency, bal, 0.0))
+            i = i + 1
+        }
+
+        if total_assets > 0.0 {
+            var k : int32 = 0
+            while k < items.len() {
+                if items[k].balance > 0.0 {
+                    items[k].percent = (items[k].balance / total_assets) * 100.0
+                }
+                k = k + 1
+            }
+        }
+        return items
+    }
+
+    fn export_report() var {
+        if not self.has_context { return }
+
+        var rep_text : string = "============================================================\n" +
+            "           Money - Financial Report & Analytics\n" +
+            "============================================================\n" +
+            "Wallet       : " + self.wallet.metadata.title + "\n" +
+            "Period       : " + self.get_period_label() + "\n\n"
+
+        // 1. Cash flow
+        var cf : array<float64, 0> = self.get_cashflow_data()
+        var inc : float64 = cf[0]
+        var exp : float64 = cf[1]
+        var net : float64 = cf[2]
+        var s_rate : float64 = cf[3]
+        rep_text = rep_text + "------------------------------------------------------------\n" +
+            "1. CASH FLOW SUMMARY\n" +
+            "------------------------------------------------------------\n" +
+            "Total Income / Inflows    :   +" + self.i18n.format_currency(inc, "EUR") + "\n" +
+            "Total Expenses / Outflows :   -" + self.i18n.format_currency(exp, "EUR") + "\n" +
+            "Net Balance               :   " + self.i18n.format_currency_signed(net, "EUR") + "\n" +
+            "Savings Rate              :    {s_rate:0.1f} %\n\n"
+
+        // 2. Expenses by category
+        rep_text = rep_text + "------------------------------------------------------------\n" +
+            "2. EXPENSES BY CATEGORY\n" +
+            "------------------------------------------------------------\n"
+        var cat_items : array<ReportsCategoryItem, 0> = self.get_category_report_data()
+        var ci : int32 = 0
+        while ci < cat_items.len() {
+            var it : ReportsCategoryItem = cat_items[ci]
+            var amt : float64 = it.amount
+            var pct : float64 = it.percent
+            rep_text = rep_text + "- " + it.cat_name + " : " + self.i18n.format_currency(amt, "EUR") + " ({pct:0.1f}%)\n"
+            ci = ci + 1
+        }
+
+        // 3. Assets
+        rep_text = rep_text + "\n------------------------------------------------------------\n" +
+            "3. ASSETS & ACCOUNTS\n" +
+            "------------------------------------------------------------\n"
+        var acc_items : array<ReportsAccountItem, 0> = self.get_account_report_data()
+        var tot_assets : float64 = 0.0
+        var ai : int32 = 0
+        while ai < acc_items.len() {
+            var ait : ReportsAccountItem = acc_items[ai]
+            tot_assets = tot_assets + ait.balance
+            var b_val : float64 = ait.balance
+            rep_text = rep_text + "- " + ait.acc_name + " [" + ait.acc_type + "] : " + self.i18n.format_currency(b_val, ait.currency) + "\n"
+            ai = ai + 1
+        }
+        rep_text = rep_text + "------------------------------------------------------------\n" +
+            "Total Net Worth           :   " + self.i18n.format_currency(tot_assets, "EUR") + "\n" +
+            "============================================================\n"
+
+        try {
+            io.file.write_file("money_report.txt", rep_text)
+            self.export_msg = self.i18n.t("rep.export_success")
+        } catch {
+            self.export_msg = "Export error"
+        }
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) {
+        if area.width < 10 or area.height < 5 { return }
+
+        // Palette shared with the other Money windows
+        var bg_col : tui.Color = tui.Color.indexed(7) // Uniform light gray background
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var title_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var header_style : tui.Style = tui.Style(tui.Color.indexed(18), bg_col).bold() // Navy blue
+        var green_style : tui.Style = tui.Style(tui.Color.indexed(28), bg_col).bold()  // Dark green
+        var red_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()          // Red
+        var border_style : tui.Style = tui.Style(tui.Color.indexed(240), bg_col)       // Dark gray
+        var hotkey_bracket_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold() // Red bracket
+        var sel_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.blue()).bold() // Blue selection
+        var track_style : tui.Style = tui.Style(tui.Color.indexed(246), bg_col)
+
+        // 1. Fill the whole background
+        buf.fill(area, ' ', default_style)
+
+        // 2. Left pane (navigation / report list)
+        var left_w : int32 = 30
+        if left_w > (area.width * 35) / 100 { left_w = (area.width * 35) / 100 }
+        if left_w < 20 { left_w = 20 }
+        var sep_x : int32 = area.x + left_w
+
+        var rep_hdr : string = "=== REPORTS ==="
+        if self.has_context { rep_hdr = "=== " + self.i18n.t("rep.header") + " ===" }
+        buf.set_string(area.x + 2, area.y + 1, rep_hdr, header_style, left_w - 3)
+
+        var rep_names : array<string, 0> = [
+            "1. Expenses by Category",
+            "2. Cash Flow",
+            "3. Assets & Accounts"
+        ]
+        if self.has_context {
+            rep_names[0] = self.i18n.t("rep.menu.categories")
+            rep_names[1] = self.i18n.t("rep.menu.cashflow")
+            rep_names[2] = self.i18n.t("rep.menu.networth")
+        }
+
+        var r_idx : int32 = 0
+        while r_idx < 3 {
+            var item_y : int32 = area.y + 3 + (r_idx * 2)
+            if item_y < area.y + area.height - 2 {
+                var max_item_w : int32 = left_w - 2
+                var r_name : string = rep_names[r_idx]
+                if r_idx == self.selected_report {
+                    var r_rect : tui.Rect = tui.Rect(area.x + 1, item_y, max_item_w, 1)
+                    buf.fill(r_rect, ' ', sel_style)
+                    var full_label : string = "► " + r_name
+                    if full_label.len() > max_item_w {
+                        full_label = full_label[0:max_item_w - 1] + "."
+                    }
+                    buf.set_string(area.x + 1, item_y, full_label, sel_style, max_item_w)
+                } else {
+                    var full_label : string = "  " + r_name
+                    if full_label.len() > max_item_w {
+                        full_label = full_label[0:max_item_w - 1] + "."
+                    }
+                    buf.set_string(area.x + 1, item_y, full_label, default_style, max_item_w)
+                }
+            }
+            r_idx = r_idx + 1
+        }
+
+        // Vertical separator
+        var row : int32 = 0
+        while row < area.height - 2 {
+            buf.set(sep_x, area.y + row, '│', border_style)
+            row = row + 1
+        }
+
+        // 3. Right pane (charts and table)
+        var right_x : int32 = sep_x + 2
+        var right_w : int32 = area.width - left_w - 3
+        if right_w < 10 { return }
+
+        // Header: title and period badge
+        var cur_title : string = rep_names[self.selected_report]
+        var max_title_w : int32 = right_w - 26
+        if max_title_w < 12 { max_title_w = 12 }
+        buf.set_string(right_x, area.y + 1, "=== " + cur_title + " ===", title_style, max_title_w)
+
+        var period_badge : string = "[P] " + self.get_period_label()
+        var badge_x : int32 = area.x + area.width - period_badge.len() - 3
+        if badge_x > right_x + max_title_w + 2 {
+            buf.set_string(badge_x, area.y + 1, "[P]", hotkey_bracket_style)
+            buf.set_string(badge_x + 4, area.y + 1, self.get_period_label(), header_style)
+        }
+
+        // Horizontal separator line
+        var col : int32 = 0
+        while col < right_w {
+            buf.set(right_x + col, area.y + 2, '─', border_style)
+            col = col + 1
+        }
+
+        // Content of the selected report
+        if self.selected_report == 0 {
+            // === EXPENSES BY CATEGORY ===
+            var cat_items : array<ReportsCategoryItem, 0> = self.get_category_report_data()
+            var total_spent : float64 = 0.0
+            var i : int32 = 0
+            while i < cat_items.len() {
+                total_spent = total_spent + cat_items[i].amount
+                i = i + 1
+            }
+
+            // Detail table with aligned columns
+            buf.set_string(right_x, area.y + 3, "Category", header_style)
+            buf.set_string(right_x + 24, area.y + 3, "Amount", header_style)
+            buf.set_string(right_x + 36, area.y + 3, "Share", header_style)
+            buf.set_string(right_x + 46, area.y + 3, "Breakdown", header_style)
+
+            var max_display : int32 = 4
+            var ci : int32 = 0
+            while ci < cat_items.len() and ci < max_display {
+                var it : ReportsCategoryItem = cat_items[ci]
+                var item_y : int32 = area.y + 4 + ci
+                var c_name : string = it.cat_name
+                if c_name.len() > 22 { c_name = c_name[0:21] + "." }
+                buf.set_string(right_x, item_y, c_name, default_style)
+
+                var a_val : float64 = it.amount
+                buf.set_string(right_x + 20, item_y, "{a_val:9.2f} €", red_style)
+
+                var p_val : float64 = it.percent
+                buf.set_string(right_x + 34, item_y, "{p_val:5.1f} %", header_style)
+
+                // Proportional bar
+                var bar_x : int32 = right_x + 46
+                buf.set(bar_x, item_y, '[', border_style)
+                var bar_len : int32 = 12
+                var fill_w : int32 = cast<int32>((p_val * 12.0) / 100.0)
+                if fill_w > 12 { fill_w = 12 }
+                if fill_w < 0 { fill_w = 0 }
+                var bi : int32 = 0
+                while bi < fill_w {
+                    buf.set(bar_x + 1 + bi, item_y, '█', red_style)
+                    bi = bi + 1
+                }
+                while bi < bar_len {
+                    buf.set(bar_x + 1 + bi, item_y, '░', track_style)
+                    bi = bi + 1
+                }
+                buf.set(bar_x + 1 + bar_len, item_y, ']', border_style)
+
+                ci = ci + 1
+            }
+
+            // Separator before the comparison chart
+            var chart_y : int32 = area.y + 9
+            var c_line : int32 = 0
+            while c_line < right_w {
+                buf.set(right_x + c_line, chart_y, '─', border_style)
+                c_line = c_line + 1
+            }
+            buf.set_string(right_x, chart_y, "── Comparison Chart ──", header_style)
+
+            // High-contrast horizontal comparison bars
+            var max_cat_amt : float64 = 1.0
+            if cat_items.len() > 0 {
+                max_cat_amt = cat_items[0].amount
+                if max_cat_amt <= 0.0 { max_cat_amt = 1.0 }
+            }
+
+            var cj : int32 = 0
+            while cj < cat_items.len() and cj < 3 {
+                var itm : ReportsCategoryItem = cat_items[cj]
+                var row_y : int32 = chart_y + 1 + cj
+                var s_lbl : string = itm.cat_name
+                if s_lbl.len() > 10 { s_lbl = s_lbl[0:9] }
+                buf.set_string(right_x, row_y, s_lbl, default_style)
+                buf.set(right_x + 11, row_y, ':', border_style)
+
+                var max_avail_bar : int32 = right_w - 24
+                if max_avail_bar > 22 { max_avail_bar = 22 }
+                if max_avail_bar < 6 { max_avail_bar = 6 }
+                var b_w : int32 = cast<int32>((itm.amount / max_cat_amt) * cast<float64>(max_avail_bar))
+                if b_w < 1 { b_w = 1 }
+
+                var bk : int32 = 0
+                while bk < b_w {
+                    buf.set(right_x + 13 + bk, row_y, '█', header_style)
+                    bk = bk + 1
+                }
+                var it_amt : float64 = itm.amount
+                buf.set_string(right_x + 14 + b_w, row_y, self.i18n.format_currency(it_amt, "EUR"), red_style)
+
+                cj = cj + 1
+            }
+
+            // Summary at the bottom
+            buf.set_string(right_x, area.y + 14, "Total Expenses: " + self.i18n.format_currency(total_spent, "EUR") + "  │  {cat_items.len()} active categories", title_style)
+
+        } else if self.selected_report == 1 {
+            // === CASH FLOW ===
+            var cf : array<float64, 0> = self.get_cashflow_data()
+            var inc_val : float64 = cf[0]
+            var exp_val : float64 = cf[1]
+            var net_val : float64 = cf[2]
+            var sav_val : float64 = cf[3]
+
+            buf.set_string(right_x, area.y + 3, "Cash Flow", header_style)
+            buf.set_string(right_x + 26, area.y + 3, "Amount", header_style)
+
+            buf.set_string(right_x, area.y + 4, "Inflows (Income)", default_style)
+            buf.set_string(right_x + 22, area.y + 4, "+{inc_val:8.2f} €", green_style)
+
+            buf.set_string(right_x, area.y + 5, "Outflows (Expenses)", default_style)
+            buf.set_string(right_x + 22, area.y + 5, "-{exp_val:8.2f} €", red_style)
+
+            buf.set_string(right_x, area.y + 6, "Net Balance (Period)", title_style)
+            if net_val >= 0.0 {
+                buf.set_string(right_x + 22, area.y + 6, "+{net_val:8.2f} €", green_style)
+            } else {
+                buf.set_string(right_x + 22, area.y + 6, "{net_val:8.2f} €", red_style)
+            }
+
+            buf.set_string(right_x, area.y + 7, "Savings Rate", default_style)
+            buf.set_string(right_x + 24, area.y + 7, "{sav_val:5.1f} %", header_style)
+
+            // Separator before the comparison chart
+            var chart_y : int32 = area.y + 9
+            var c_line : int32 = 0
+            while c_line < right_w {
+                buf.set(right_x + c_line, chart_y, '─', border_style)
+                c_line = c_line + 1
+            }
+            buf.set_string(right_x, chart_y, "── Cash Flow Comparison ──", header_style)
+
+            var max_cf : float64 = inc_val
+            if exp_val > max_cf { max_cf = exp_val }
+            if max_cf <= 0.0 { max_cf = 1.0 }
+
+            var max_bar_w : int32 = right_w - 26
+            if max_bar_w > 22 { max_bar_w = 22 }
+            if max_bar_w < 6 { max_bar_w = 6 }
+
+            // Income bar
+            var w_inc : int32 = cast<int32>((inc_val / max_cf) * cast<float64>(max_bar_w))
+            buf.set_string(right_x, chart_y + 1, "Income   :", default_style)
+            var b1 : int32 = 0
+            while b1 < w_inc {
+                buf.set(right_x + 11 + b1, chart_y + 1, '█', green_style)
+                b1 = b1 + 1
+            }
+            buf.set_string(right_x + 12 + w_inc, chart_y + 1, self.i18n.format_currency(inc_val, "EUR"), green_style)
+
+            // Expenses bar
+            var w_exp : int32 = cast<int32>((exp_val / max_cf) * cast<float64>(max_bar_w))
+            buf.set_string(right_x, chart_y + 2, "Expenses :", default_style)
+            var b2 : int32 = 0
+            while b2 < w_exp {
+                buf.set(right_x + 11 + b2, chart_y + 2, '█', red_style)
+                b2 = b2 + 1
+            }
+            buf.set_string(right_x + 12 + w_exp, chart_y + 2, self.i18n.format_currency(exp_val, "EUR"), red_style)
+
+            // Net balance bar
+            var abs_net : float64 = net_val
+            if abs_net < 0.0 { abs_net = -abs_net }
+            var w_net : int32 = cast<int32>((abs_net / max_cf) * cast<float64>(max_bar_w))
+            buf.set_string(right_x, chart_y + 3, "Net      :", title_style)
+            var b3 : int32 = 0
+            while b3 < w_net {
+                buf.set(right_x + 11 + b3, chart_y + 3, '█', header_style)
+                b3 = b3 + 1
+            }
+            if net_val >= 0.0 {
+                buf.set_string(right_x + 12 + w_net, chart_y + 3, self.i18n.format_currency_signed(net_val, "EUR"), green_style)
+            } else {
+                buf.set_string(right_x + 12 + w_net, chart_y + 3, self.i18n.format_currency(net_val, "EUR"), red_style)
+            }
+
+            // Diagnostic
+            if net_val >= 0.0 {
+                buf.set_string(right_x, area.y + 14, "✓ Positive savings capacity (net cash surplus)", green_style)
+            } else {
+                buf.set_string(right_x, area.y + 14, "⚠ Warning: expenses exceed income over the period", red_style)
+            }
+
+        } else {
+            // === ASSETS & ACCOUNTS ===
+            var acc_items : array<ReportsAccountItem, 0> = self.get_account_report_data()
+            var total_net_worth : float64 = 0.0
+            var ai : int32 = 0
+            while ai < acc_items.len() {
+                total_net_worth = total_net_worth + acc_items[ai].balance
+                ai = ai + 1
+            }
+
+            buf.set_string(right_x, area.y + 3, "Account", header_style)
+            buf.set_string(right_x + 22, area.y + 3, "Type", header_style)
+            buf.set_string(right_x + 36, area.y + 3, "Balance", header_style)
+            buf.set_string(right_x + 48, area.y + 3, "Share", header_style)
+
+            var aj : int32 = 0
+            while aj < acc_items.len() and aj < 4 {
+                var ait : ReportsAccountItem = acc_items[aj]
+                var item_y : int32 = area.y + 4 + aj
+                var a_name : string = ait.acc_name
+                if a_name.len() > 20 { a_name = a_name[0:19] + "." }
+                buf.set_string(right_x, item_y, a_name, default_style)
+                buf.set_string(right_x + 22, item_y, ait.acc_type, header_style)
+
+                var b_val : float64 = ait.balance
+                if b_val >= 0.0 {
+                    buf.set_string(right_x + 32, item_y, "{b_val:8.2f} " + ait.currency, green_style)
+                } else {
+                    buf.set_string(right_x + 32, item_y, "{b_val:8.2f} " + ait.currency, red_style)
+                }
+
+                var pct_val : float64 = ait.percent
+                buf.set_string(right_x + 47, item_y, "{pct_val:4.1f} %", default_style)
+
+                aj = aj + 1
+            }
+
+            // Separator before the chart
+            var chart_y : int32 = area.y + 9
+            var c_line : int32 = 0
+            while c_line < right_w {
+                buf.set(right_x + c_line, chart_y, '─', border_style)
+                c_line = c_line + 1
+            }
+            buf.set_string(right_x, chart_y, "── Balances by Account ──", header_style)
+
+            var max_acc_bal : float64 = 1.0
+            if acc_items.len() > 0 {
+                max_acc_bal = acc_items[0].balance
+                var mb : int32 = 1
+                while mb < acc_items.len() {
+                    if acc_items[mb].balance > max_acc_bal { max_acc_bal = acc_items[mb].balance }
+                    mb = mb + 1
+                }
+                if max_acc_bal <= 0.0 { max_acc_bal = 1.0 }
+            }
+
+            var max_bar_w : int32 = right_w - 26
+            if max_bar_w > 22 { max_bar_w = 22 }
+            if max_bar_w < 6 { max_bar_w = 6 }
+
+            var ak : int32 = 0
+            while ak < acc_items.len() and ak < 3 {
+                var itm : ReportsAccountItem = acc_items[ak]
+                var row_y : int32 = chart_y + 1 + ak
+                var s_lbl : string = itm.acc_name
+                if s_lbl.len() > 10 { s_lbl = s_lbl[0:9] }
+                buf.set_string(right_x, row_y, s_lbl, default_style)
+                buf.set(right_x + 11, row_y, ':', border_style)
+
+                var b_len : int32 = cast<int32>((itm.balance / max_acc_bal) * cast<float64>(max_bar_w))
+                if b_len < 1 and itm.balance > 0.0 { b_len = 1 }
+                if b_len < 0 { b_len = 0 }
+
+                var bl : int32 = 0
+                while bl < b_len {
+                    buf.set(right_x + 13 + bl, row_y, '█', header_style)
+                    bl = bl + 1
+                }
+                var bal_num : float64 = itm.balance
+                buf.set_string(right_x + 14 + b_len, row_y, self.i18n.format_currency(bal_num, itm.currency), green_style)
+
+                ak = ak + 1
+            }
+
+            // Summary
+            buf.set_string(right_x, area.y + 14, "Total Net Worth: " + self.i18n.format_currency(total_net_worth, "EUR") + "  │  {acc_items.len()} active accounts", title_style)
+        }
+
+        // 4. Command bar at the bottom, aligned with the other windows
+        var bottom_y : int32 = area.y + area.height - 1
+        var end_x : int32 = area.x + area.width - 1
+        var cur_c : int32 = area.x + 2
+
+        if self.export_msg != "" {
+            buf.set_string(cur_c, bottom_y, self.export_msg, green_style)
+        } else {
+            // [↑/↓] Choose
+            if cur_c + 5 <= end_x {
+                buf.set_string(cur_c, bottom_y, "[↑/↓]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 5
+                var lbl_nav : string = " Choose  "
+                if self.has_context { lbl_nav = " " + self.i18n.t("cmd.choose") + "  " }
+                buf.set_string(cur_c, bottom_y, lbl_nav, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_nav.len()
+            }
+
+            // [P] Period
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, bottom_y, "[P]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_p : string = " Period  "
+                if self.has_context { lbl_p = " " + self.i18n.t("cmd.period") + "  " }
+                buf.set_string(cur_c, bottom_y, lbl_p, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_p.len()
+            }
+
+            // [E] Export
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, bottom_y, "[E]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_e : string = " Export  "
+                if self.has_context { lbl_e = " " + self.i18n.t("cmd.export") + "  " }
+                buf.set_string(cur_c, bottom_y, lbl_e, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_e.len()
+            }
+
+            // [Esc] Close
+            if cur_c + 5 <= end_x {
+                buf.set_string(cur_c, bottom_y, "[Esc]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 5
+                var lbl_esc : string = " Close"
+                if self.has_context { lbl_esc = " " + self.i18n.t("cmd.close") }
+                buf.set_string(cur_c, bottom_y, lbl_esc, default_style, end_x - cur_c)
+            }
+        }
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.UP {
+                if self.selected_report > 0 {
+                    self.selected_report = self.selected_report - 1
+                    self.export_msg = ""
+                    self.is_dirty = true
+                    return true
+                }
+            } else if ev.key == term.Key.DOWN {
+                if self.selected_report < 2 {
+                    self.selected_report = self.selected_report + 1
+                    self.export_msg = ""
+                    self.is_dirty = true
+                    return true
+                }
+            } else if ev.ch == 'p' or ev.ch == 'P' {
+                self.period_filter = (self.period_filter + 1) % 3
+                self.export_msg = ""
+                self.is_dirty = true
+                return true
+            } else if ev.ch == 'e' or ev.ch == 'E' {
+                self.export_report()
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.TAB {
+                self.selected_report = (self.selected_report + 1) % 3
+                self.export_msg = ""
+                self.is_dirty = true
+                return true
+            } else if ev.ch == '1' {
+                self.selected_report = 0
+                self.export_msg = ""
+                self.is_dirty = true
+                return true
+            } else if ev.ch == '2' {
+                self.selected_report = 1
+                self.export_msg = ""
+                self.is_dirty = true
+                return true
+            } else if ev.ch == '3' {
+                self.selected_report = 2
+                self.export_msg = ""
+                self.is_dirty = true
+                return true
+            }
+        }
+        return false
+    }
+}
+
+class ReportsWindow {
+    var win : tui.Window
+    var view : ReportsView
+
+    fn init() var {
+        self.win = tui.Window("", tui.Rect(2, 2, 98, 19))
+        self.view = ReportsView()
+        self.win.set_content(cast<tui.Widget>(self.view))
+    }
+
+    fn set_context(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n) var {
+        self.view.set_context(desk, wallet, i18n)
+        self.win.title = i18n.t("win.reports.title")
+    }
+
+    fn load_from_wallet(wallet : WalletDocument) var {
+        self.view.load_from_wallet(wallet)
+    }
+
+    fn update_text(i18n : I18n) var {
+        self.win.title = i18n.t("win.reports.title")
+        self.view.i18n = i18n
+        self.view.is_dirty = true
+    }
+
+    static fn create(i18n : I18n) -> ReportsWindow {
+        var w : ReportsWindow = ReportsWindow()
+        w.update_text(i18n)
+        return w
+    }
+}

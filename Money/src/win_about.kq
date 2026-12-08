@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - About window
+// ===========================================================================
+
+program money
+
+import tui
+
+class AboutDialogWindow {
+    var win : tui.Window
+    var view : RichContentView
+
+    fn init() var {
+        self.win = tui.Window("", tui.Rect(8, 4, 64, 15))
+        self.view = RichContentView()
+        self.view.set_alignment(tui.Alignment.CENTER, tui.VerticalAlignment.CENTER)
+        self.win.set_content(cast<tui.Widget>(self.view))
+    }
+
+    fn update_text(i18n : I18n) var {
+        self.win.title = i18n.t("win.about.title")
+
+        var content : string = "=== Money v1.0.0 ===\n" +
+            i18n.t("about.subtitle") + "\n\n" +
+            i18n.t("about.engine") + "\n" +
+            i18n.t("about.format") + "\n\n" +
+            "(C) 2026 Koloq Ecosystem\n" +
+            i18n.t("about.license") + "\n\n" +
+            i18n.t("about.close_hint")
+        self.view.set_text(content)
+    }
+
+    static fn create(i18n : I18n) -> AboutDialogWindow {
+        var w : AboutDialogWindow = AboutDialogWindow()
+        w.update_text(i18n)
+        return w
+    }
+}

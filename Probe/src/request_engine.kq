@@ -1,0 +1,136 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Probe - HTTP/REST Request Engine
+// ===========================================================================
+
+module probe
+
+import io
+import time
+import net.url
+import net.http
+import net.tls
+
+export fn parse_http_method(m : string) -> enum net.http.Method {
+    var up : string = m.upper()
+    if up == "GET" { return enum net.http.Method.GET }
+    if up == "POST" { return enum net.http.Method.POST }
+    if up == "PUT" { return enum net.http.Method.PUT }
+    if up == "DELETE" { return enum net.http.Method.DELETE }
+    if up == "PATCH" { return enum net.http.Method.PATCH }
+    if up == "HEAD" { return enum net.http.Method.HEAD }
+    if up == "OPTIONS" { return enum net.http.Method.OPTIONS }
+    return enum net.http.Method.GET
+}
+
+export fn normalize_url(raw : string) -> string {
+    var s : string = raw.trim()
+    if not s.starts_with("http://") and not s.starts_with("https://") {
+        return "http://" + s
+    }
+    return s
+}
+
+export class RequestEngine {
+    fn init() {}
+
+    fn execute(config : RequestConfig) -> ResponseSummary {
+        var norm_url_str : string = normalize_url(config.url)
+        var parsed_url : net.url.Url
+        try {
+            parsed_url = net.url.parse(norm_url_str)
+        } catch (e : Exception) {
+            var err_resp : ResponseSummary = ResponseSummary(0)
+            err_resp.error_msg = "Invalid URL: " + config.url
+            return err_resp
+        }
+
+        var is_https : bool = parsed_url.scheme() == "https"
+        var method_enum : enum net.http.Method = parse_http_method(config.method)
+        var req : net.http.Request = net.http.Request(method_enum, parsed_url)
+
+        // Set default headers if missing
+        if not config.headers.contains("User-Agent") and not config.headers.contains("user-agent") {
+            req.headers().set("User-Agent", "Probe/0.1.0 (Koloq)")
+        }
+        if not config.headers.contains("Accept") and not config.headers.contains("accept") {
+            req.headers().set("Accept", "*/*")
+        }
+
+        // Apply custom headers
+        var h_keys : array<string, 0> = config.headers.keys()
+        var i : int32 = 0
+        while i < h_keys.len() {
+            var k : string = h_keys[i]
+            req.headers().set(k, config.headers[k])
+            i = i + 1
+        }
+
+        // Apply body
+        if config.body.len() > 0 {
+            req.set_body(config.body.bytes())
+            if not req.headers().has("Content-Type") and not req.headers().has("content-type") {
+                var trimmed : string = config.body.trim()
+                var b : array<uint8, 0> = trimmed.bytes()
+                if b.len() > 0 and (b[0] == 123 or b[0] == 91) {
+                    req.headers().set("Content-Type", "application/json; charset=utf-8")
+                } else {
+                    req.headers().set("Content-Type", "text/plain; charset=utf-8")
+                }
+            }
+        }
+
+        // Configure HTTP client
+        var client : net.http.Client = net.http.Client()
+        if config.timeout_ms > 0 {
+            client.set_timeout(time.Duration.from_millis(config.timeout_ms))
+        }
+        client.set_follow_redirects(config.follow_redirects)
+
+        if is_https and config.insecure_tls {
+            client.set_tls_context(net.tls.TlsContext.client_insecure())
+        }
+
+        // Measure round-trip execution
+        var t0 : time.Instant = time.monotonic()
+        var resp : net.http.Response
+        try {
+            resp = client.send(req)
+        } catch (e : Exception) {
+            var elapsed : time.Duration = t0.elapsed()
+            var err_summary : ResponseSummary = ResponseSummary(0)
+            err_summary.latency_ms = cast<float64>(elapsed.as_nanos()) / 1000000.0
+            err_summary.error_msg = e.message
+            err_summary.is_tls = is_https
+            return err_summary
+        }
+
+        var elapsed : time.Duration = t0.elapsed()
+        var latency_ms : float64 = cast<float64>(elapsed.as_nanos()) / 1000000.0
+
+        var summary : ResponseSummary = ResponseSummary(resp.status())
+        summary.latency_ms = latency_ms
+        summary.is_tls = is_https
+        summary.body = resp.text()
+        summary.size_bytes = cast<int64>(resp.body().len())
+
+        // Extract response headers
+        var resp_hdrs : net.http.Headers = resp.headers()
+        var resp_names : array<string, 0> = resp_hdrs.names()
+        var hi : int32 = 0
+        while hi < resp_names.len() {
+            var name : string = resp_names[hi]
+            summary.headers[name] = resp_hdrs.get(name)
+            hi = hi + 1
+        }
+
+        if summary.headers.contains("Content-Type") {
+            summary.content_type = summary.headers["Content-Type"]
+        } else if summary.headers.contains("content-type") {
+            summary.content_type = summary.headers["content-type"]
+        }
+
+        return summary
+    }
+}

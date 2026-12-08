@@ -1,0 +1,13 @@
+[package]
+name = "vault"
+version = "0.1.0"
+edition = 1
+language = "kq"
+targets = [
+    "kqx",
+    "kqs",
+]
+description = "Secure CLI secrets and password manager built with Koloq"
+
+[resolution]
+allow_global_libs = false

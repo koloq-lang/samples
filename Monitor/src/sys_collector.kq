@@ -1,0 +1,185 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Monitor - System Hardware & Resources Collector
+// ===========================================================================
+
+module monitor
+
+import sys
+import os
+import time
+import datetime
+
+export class SystemCollector {
+    var _start_time : time.Instant
+
+    fn init() {
+        self._start_time = time.monotonic()
+    }
+
+    fn uptime_seconds() -> int64 {
+        var elapsed : time.Duration = self._start_time.elapsed()
+        return elapsed.as_nanos() / 1000000000
+    }
+
+    fn collect_host_info() -> HostInfo {
+        var h_name : string = "localhost"
+        try {
+            h_name = sys.hostname()
+        } catch {
+            h_name = "unknown"
+        }
+
+        var platform : string = "posix"
+        try {
+            platform = os.platform()
+        } catch {
+            platform = "posix"
+        }
+
+        var cores : int32 = 1
+        try {
+            cores = sys.cpu_count()
+        } catch {
+            cores = 1
+        }
+
+        var ram : int64 = 0
+        try {
+            ram = sys.total_memory()
+        } catch {
+            ram = 0
+        }
+
+        var u_name : string = "user"
+        try {
+            u_name = sys.user_name()
+        } catch {
+            u_name = "user"
+        }
+
+        var h_dir : string = ""
+        try {
+            h_dir = sys.home_dir()
+        } catch {
+            h_dir = ""
+        }
+
+        var pid : int64 = 0
+        try {
+            pid = sys.process_id()
+        } catch {
+            pid = 0
+        }
+
+        var page : int64 = 4096
+        try {
+            page = sys.page_size()
+        } catch {
+            page = 4096
+        }
+
+        return HostInfo(h_name, platform, cores, ram, u_name, h_dir, pid, page)
+    }
+
+    fn collect_memory() -> MemorySnapshot {
+        var total : int64 = 0
+        var avail : int64 = 0
+        try {
+            total = sys.total_memory()
+        } catch {
+            total = 0
+        }
+        try {
+            avail = sys.available_memory()
+        } catch {
+            avail = total / 2
+        }
+
+        var used : int64 = total - avail
+        if used < 0 {
+            used = 0
+        }
+        var usage_pct : float64 = 0.0
+        if total > 0 {
+            usage_pct = (cast<float64>(used) / cast<float64>(total)) * 100.0
+        }
+        return MemorySnapshot(total, avail, used, usage_pct)
+    }
+
+    fn collect_disk(path : string) -> DiskSnapshot {
+        var total : int64 = 0
+        var used : int64 = 0
+        var free : int64 = 0
+        try {
+            var d : struct sys.DiskUsage = sys.disk_usage(path)
+            total = d.total
+            used = d.used
+            free = d.free
+        } catch {
+            total = 0
+            used = 0
+            free = 0
+        }
+
+        var usage_pct : float64 = 0.0
+        if total > 0 {
+            usage_pct = (cast<float64>(used) / cast<float64>(total)) * 100.0
+        }
+        return DiskSnapshot(path, total, used, free, usage_pct)
+    }
+
+    fn collect_cpu(procs : array<ProcessEntry, 0>) -> CpuSnapshot {
+        var cores : int32 = 1
+        try {
+            cores = sys.cpu_count()
+        } catch {
+            cores = 1
+        }
+
+        var usage_pct : float64 = 0.0
+        if procs.len() > 0 {
+            var sum_cpu : float64 = 0.0
+            var i : int32 = 0
+            while i < procs.len() {
+                sum_cpu = sum_cpu + procs[i].cpu_percent
+                i = i + 1
+            }
+            usage_pct = sum_cpu / cast<float64>(cores)
+            if usage_pct > 100.0 {
+                usage_pct = 100.0
+            }
+        }
+        return CpuSnapshot(cores, usage_pct)
+    }
+
+    fn collect_telemetry(disk_path : string = "/") -> TelemetryFrame {
+        var dt : datetime.DateTime = datetime.DateTime.now()
+        var ts : string = dt.to_iso8601()
+        var upt : int64 = self.uptime_seconds()
+
+        var all_procs : array<ProcessEntry, 0> = ProcessInspector.list_processes()
+        var sorted_procs : array<ProcessEntry, 0> = ProcessInspector.sort_by_cpu(all_procs)
+        var top_procs : array<ProcessEntry, 0> = ProcessInspector.top_n(sorted_procs, 10)
+
+        var cpu_snap : CpuSnapshot = self.collect_cpu(all_procs)
+        var mem_snap : MemorySnapshot = self.collect_memory()
+
+        var disks : array<DiskSnapshot, 0> = []
+        disks.append(self.collect_disk(disk_path))
+
+        var alerts : array<string, 0> = []
+        var host : HostInfo = self.collect_host_info()
+        var temp_frame : TelemetryFrame = TelemetryFrame(ts, upt, cpu_snap, mem_snap, disks, top_procs, [])
+        var engine : AlertEngine = AlertEngine()
+        var events : array<AlertEvent, 0> = engine.evaluate(temp_frame, host)
+        var a_idx : int32 = 0
+        while a_idx < events.len() {
+            alerts.append(events[a_idx].summary())
+            a_idx = a_idx + 1
+        }
+
+        return TelemetryFrame(ts, upt, cpu_snap, mem_snap, disks, top_procs, alerts)
+    }
+}

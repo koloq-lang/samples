@@ -1,0 +1,186 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Probe - TLS & Certificate Inspector
+// ===========================================================================
+
+module probe
+
+import text
+import term
+import time
+import datetime
+import net.url
+import net.tls
+import crypto.x509
+
+export fn extract_host_port(raw : string) -> array<string, 2> {
+    var s : string = raw.trim()
+    if s.starts_with("https://") {
+        s = s.substring(8, s.len())
+    } else if s.starts_with("http://") {
+        s = s.substring(7, s.len())
+    }
+
+    var slash : int32 = s.find("/")
+    if slash >= 0 {
+        s = s.substring(0, slash)
+    }
+
+    var colon : int32 = s.find(":")
+    if colon >= 0 {
+        var h : string = s.substring(0, colon)
+        var p : string = s.substring(colon + 1, s.len())
+        return [h, p]
+    }
+    return [s, "443"]
+}
+
+export fn calc_days_remaining(iso_str : string) -> int32 {
+    if iso_str.len() == 0 {
+        return 0
+    }
+    try {
+        var dt : datetime.DateTime = datetime.DateTime.parse_iso8601(iso_str)
+        var sec_diff : float64 = dt.to_walltime().since_epoch().as_seconds() - time.now().since_epoch().as_seconds()
+        return cast<int32>(sec_diff / 86400.0)
+    } catch {
+        return 0
+    }
+}
+
+export class TlsInspector {
+    fn init() {}
+
+    fn inspect(host : string, port : int32, insecure : bool, timeout_ms : int64) -> TlsCertSummary {
+        var summary : TlsCertSummary = TlsCertSummary()
+        var ctx : net.tls.TlsContext
+        if insecure {
+            ctx = net.tls.TlsContext.client_insecure()
+        } else {
+            ctx = net.tls.TlsContext.client()
+        }
+
+        var t_ms : int64 = timeout_ms
+        if t_ms <= 0 {
+            t_ms = 10000
+        }
+
+        var sock : net.tls.TlsSocket
+        try {
+            sock = net.tls.TlsSocket.connect(host, cast<uint16>(port), ctx, t_ms)
+        } catch (e : Exception) {
+            summary.issuer = "Connection failed: " + e.message
+            summary.is_valid = false
+            return summary
+        }
+
+        try {
+            var cert : crypto.x509.Certificate = sock.peer_certificate()
+            summary.subject = cert.subject
+            summary.issuer = cert.issuer
+            summary.common_name = cert.common_name
+            summary.san = cert.san
+            summary.not_before = cert.not_before
+            summary.not_after = cert.not_after
+            summary.serial_number = cert.serial_number
+            summary.fingerprint_sha256 = cert.fingerprint_sha256
+            summary.cipher = sock.cipher()
+            summary.tls_version = sock.version()
+            summary.alpn = sock.alpn_protocol()
+            summary.days_remaining = calc_days_remaining(cert.not_after)
+            summary.is_valid = cert.matches_hostname(host) and summary.days_remaining > 0
+        } catch (e : Exception) {
+            summary.issuer = "Certificate extraction error: " + e.message
+            summary.is_valid = false
+        }
+
+        sock.close()
+        return summary
+    }
+}
+
+export fn format_cert_view(summary : TlsCertSummary, host : string, is_light : bool) -> string {
+    var sb : text.StringBuilder = text.StringBuilder()
+
+    var title_col : string
+    if is_light {
+        title_col = term.bold(term.blue("TLS / X.509 Certificate Details"))
+    } else {
+        title_col = term.bold(term.cyan("TLS / X.509 Certificate Details"))
+    }
+
+    sb.append(title_col)
+    sb.append("\n")
+
+    // Common Name & Status
+    sb.append(term.dim("Subject CN:  "))
+    sb.append(term.bold(summary.common_name))
+    sb.append("  ")
+
+    if summary.is_valid {
+        sb.append(term.bold(term.green("[VALID]")))
+    } else {
+        sb.append(term.bold(term.red("[INVALID / UNVERIFIED]")))
+    }
+    sb.append("\n")
+
+    // Issuer
+    sb.append(term.dim("Issuer:      "))
+    sb.append(summary.issuer)
+    sb.append("\n")
+
+    // Validity Window
+    sb.append(term.dim("Valid From:  "))
+    sb.append(summary.not_before)
+    sb.append("\n")
+
+    sb.append(term.dim("Valid Until: "))
+    sb.append(summary.not_after)
+    sb.append("  ")
+
+    var days_str : string = summary.days_remaining.to_string() + " days remaining"
+    if summary.days_remaining <= 0 {
+        sb.append(term.bold(term.red("[EXPIRED]")))
+    } else if summary.days_remaining < 30 {
+        sb.append(term.bold(term.yellow("[" + days_str + "]")))
+    } else {
+        sb.append(term.green("[" + days_str + "]"))
+    }
+    sb.append("\n")
+
+    // SAN
+    if summary.san.len() > 0 {
+        sb.append(term.dim("SAN:         "))
+        var si : int32 = 0
+        while si < summary.san.len() {
+            sb.append(summary.san[si])
+            if si + 1 < summary.san.len() {
+                sb.append(", ")
+            }
+            si = si + 1
+        }
+        sb.append("\n")
+    }
+
+    // Fingerprint
+    sb.append(term.dim("Fingerprint: "))
+    sb.append(summary.fingerprint_sha256)
+    sb.append("\n")
+
+    // Cipher & TLS Version
+    sb.append(term.dim("Protocol:    "))
+    sb.append(summary.tls_version)
+    if summary.alpn.len() > 0 {
+        sb.append(" (ALPN: ")
+        sb.append(summary.alpn)
+        sb.append(")")
+    }
+    sb.append("\n")
+
+    sb.append(term.dim("Cipher:      "))
+    sb.append(summary.cipher)
+    sb.append("\n")
+
+    return sb.to_string()
+}

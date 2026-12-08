@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Storage and Domain Integration Tests - Module vault
+// ===========================================================================
+
+program vault_test
+
+import test
+import fs
+import vault
+
+fn test_secret_payload_json() {
+    var p : vault.SecretPayload = vault.SecretPayload("alice", "P@ss1234", "https://koloq-lang.org", "Dev notes")
+    p.api_key = "sk_live_12345"
+    p.card_number = "4000123456789010"
+
+    var json_str : string = p.to_json()
+    test.assert_true(json_str.len() > 0)
+
+    var restored : vault.SecretPayload = vault.SecretPayload.from_json(json_str)
+    test.assert_eq<string>(restored.username, "alice")
+    test.assert_eq<string>(restored.password, "P@ss1234")
+    test.assert_eq<string>(restored.url, "https://koloq-lang.org")
+    test.assert_eq<string>(restored.notes, "Dev notes")
+    test.assert_eq<string>(restored.api_key, "sk_live_12345")
+    test.assert_eq<string>(restored.card_number, "4000123456789010")
+}
+
+fn test_vault_storage_crud_and_auth() {
+    var db_file : string = "test_vault_storage.vault"
+    if fs.exists(db_file) { try { fs.remove(db_file) } catch {} }
+
+    var storage : vault.VaultStorage = vault.VaultStorage.open(db_file)
+    test.assert_false(storage.is_initialized())
+
+    // Initialization
+    var salt : array<uint8, 0> = vault.CryptoEngine.random_salt()
+    var mk : array<uint8, 0> = vault.CryptoEngine.derive_master_key("VaultMaster999!", salt, 1, 4096, 1)
+    var keys : vault.VaultKeys = vault.CryptoEngine.derive_vault_keys(mk, salt)
+
+    var cfg : vault.VaultInitConfig = vault.VaultInitConfig(
+        "0102030405060708090a0b0c0d0e0f10",
+        "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
+        "aes",
+        1,
+        4096,
+        1,
+        "pubkeyhex",
+        "noncehex",
+        "cthex"
+    )
+
+    var save_ok : bool = storage.save_vault_init(cfg)
+    test.assert_true(save_ok)
+    test.assert_true(storage.is_initialized())
+
+    // Folders
+    var f_id : string = vault.UuidHelper.new_v4()
+    var ins_f : bool = storage.insert_folder(f_id, "", "Personal", "2026-10-15T16:00:00Z", "2026-10-15T16:00:00Z")
+    test.assert_true(ins_f)
+
+    var folders : array<vault.FolderItem, 0> = storage.list_folders()
+    test.assert_eq<int32>(folders.len(), 1)
+    test.assert_eq<string>(folders[0].name, "Personal")
+
+    // Entries
+    var e_id : string = vault.UuidHelper.new_v7()
+    var nonce : array<uint8, 0> = [cast<uint8>(1), cast<uint8>(2)]
+    var ct : array<uint8, 0> = [cast<uint8>(3), cast<uint8>(4), cast<uint8>(5)]
+
+    var ins_e : bool = storage.insert_entry(e_id, f_id, "SSH Server", "SERVER", nonce, ct, false, "2026-10-15T16:00:00Z", "2026-10-15T16:00:00Z")
+    test.assert_true(ins_e)
+
+    var count : int64 = storage.count_entries()
+    test.assert_eq<int64>(count, 1)
+
+    // Favorites
+    var fav_ok : bool = storage.toggle_favorite(e_id)
+    test.assert_true(fav_ok)
+
+    var rec : vault.RawEntryRecord = storage.get_entry(e_id)
+    test.assert_eq<string>(rec.title, "SSH Server")
+    test.assert_true(rec.favorite)
+
+    // Deletion
+    var del_ok : bool = storage.delete_entry(e_id)
+    test.assert_true(del_ok)
+    test.assert_eq<int64>(storage.count_entries(), 0)
+
+    storage.close()
+    try { fs.remove(db_file) } catch {}
+}
+
+fn test_password_history_archival() {
+    var db_file : string = "test_vault_history.vault"
+    if fs.exists(db_file) { try { fs.remove(db_file) } catch {} }
+
+    var storage : vault.VaultStorage = vault.VaultStorage.open(db_file)
+    var e_id : string = vault.UuidHelper.new_v4()
+    var nonce : array<uint8, 0> = [cast<uint8>(10), cast<uint8>(20)]
+    var ct : array<uint8, 0> = [cast<uint8>(30), cast<uint8>(40)]
+
+    var ins_e : bool = storage.insert_entry(e_id, "", "Test Secret", "LOGIN", nonce, ct, false, "2026-10-15T14:00:00Z", "2026-10-15T14:00:00Z")
+    test.assert_true(ins_e)
+
+    // Archive first password
+    var h1_id : string = vault.UuidHelper.new_v4()
+    var h1_nonce : array<uint8, 0> = [cast<uint8>(1)]
+    var h1_ct : array<uint8, 0> = [cast<uint8>(11), cast<uint8>(22)]
+    var arc1_ok : bool = storage.archive_password(h1_id, e_id, h1_nonce, h1_ct, "2026-10-15T14:10:00Z")
+    test.assert_true(arc1_ok)
+
+    // Archive second password
+    var h2_id : string = vault.UuidHelper.new_v4()
+    var h2_nonce : array<uint8, 0> = [cast<uint8>(2)]
+    var h2_ct : array<uint8, 0> = [cast<uint8>(33), cast<uint8>(44)]
+    var arc2_ok : bool = storage.archive_password(h2_id, e_id, h2_nonce, h2_ct, "2026-10-15T15:00:00Z")
+    test.assert_true(arc2_ok)
+
+    var hist : array<vault.RawHistoryRecord, 0> = storage.get_password_history(e_id)
+    test.assert_eq<int32>(hist.len(), 2)
+    // Sorted by archived_at DESC, so newest first
+    test.assert_eq<string>(hist[0].id, h2_id)
+    test.assert_eq<string>(hist[1].id, h1_id)
+
+    // Deletion via delete_entry
+    var del_ok : bool = storage.delete_entry(e_id)
+    test.assert_true(del_ok)
+
+    var hist_after : array<vault.RawHistoryRecord, 0> = storage.get_password_history(e_id)
+    test.assert_eq<int32>(hist_after.len(), 0)
+
+    storage.close()
+    try { fs.remove(db_file) } catch {}
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("secret_payload_json", test_secret_payload_json)
+    runner.add("vault_storage_crud_and_auth", test_vault_storage_crud_and_auth)
+    runner.add("password_history_archival", test_password_history_archival)
+    return runner.run_and_report()
+}

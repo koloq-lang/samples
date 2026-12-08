@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Probe - Response Formatter & Terminal Visualizer
+// ===========================================================================
+
+module probe
+
+import text
+import term
+
+export fn format_status_badge(status_code : int32, status_text : string, is_light : bool) -> string {
+    var label : string = "[" + status_code.to_string() + " " + status_text + "]"
+    if status_code >= 200 and status_code < 300 {
+        if is_light {
+            return term.bold(term.green(label))
+        }
+        return term.bold(term.green(label))
+    }
+    if status_code >= 300 and status_code < 400 {
+        return term.bold(term.yellow(label))
+    }
+    if status_code >= 400 and status_code < 500 {
+        return term.bold(term.red(label))
+    }
+    if status_code >= 500 {
+        return term.bold(term.red(label))
+    }
+    return term.bold(term.red("[ERROR " + status_code.to_string() + "]"))
+}
+
+export fn format_latency(ms : float64, is_light : bool) -> string {
+    var s : string = ms.to_string()
+    var dot : int32 = s.find(".")
+    if dot >= 0 and dot + 3 <= s.len() {
+        s = s.substring(0, dot + 3)
+    }
+    var txt : string = s + " ms"
+    if ms < 100.0 {
+        return term.green(txt)
+    }
+    if ms < 500.0 {
+        return term.yellow(txt)
+    }
+    return term.red(txt)
+}
+
+export fn format_bytes(bytes : int64) -> string {
+    if bytes < 1024 {
+        return bytes.to_string() + " B"
+    }
+    if bytes < 1048576 {
+        var kib : float64 = cast<float64>(bytes) / 1024.0
+        var s : string = kib.to_string()
+        var dot : int32 = s.find(".")
+        if dot >= 0 and dot + 3 <= s.len() {
+            s = s.substring(0, dot + 3)
+        }
+        return s + " KiB"
+    }
+    var mib : float64 = cast<float64>(bytes) / 1048576.0
+    var ms : string = mib.to_string()
+    var dot2 : int32 = ms.find(".")
+    if dot2 >= 0 and dot2 + 3 <= ms.len() {
+        ms = ms.substring(0, dot2 + 3)
+    }
+    return ms + " MiB"
+}
+
+export fn format_headers_table(headers : map<string, string>, is_light : bool) -> string {
+    var sb : text.StringBuilder = text.StringBuilder()
+    var keys : array<string, 0> = headers.keys()
+    var i : int32 = 0
+    while i < keys.len() {
+        var k : string = keys[i]
+        var name_styled : string
+        if is_light {
+            name_styled = term.bold(term.blue(k))
+        } else {
+            name_styled = term.bold(term.cyan(k))
+        }
+        sb.append(name_styled)
+        sb.append(term.dim(": "))
+        sb.append(headers[k])
+        sb.append("\n")
+        i = i + 1
+    }
+    return sb.to_string()
+}
+
+export fn format_response_view(resp : ResponseSummary, show_headers : bool, show_body : bool, is_light : bool) -> string {
+    var sb : text.StringBuilder = text.StringBuilder()
+
+    if resp.status_code == 0 {
+        sb.append(term.bold(term.red("[REQUEST FAILED]")))
+        sb.append(" ")
+        sb.append(resp.error_msg)
+        sb.append("\n")
+        return sb.to_string()
+    }
+
+    // Status Line
+    var badge : string = format_status_badge(resp.status_code, resp.status_text, is_light)
+    var lat : string = format_latency(resp.latency_ms, is_light)
+    var sz : string = format_bytes(resp.size_bytes)
+    var proto : string = resp.http_version
+    if resp.is_tls {
+        proto = proto + " (TLS)"
+    }
+
+    sb.append(badge)
+    sb.append("  ")
+    sb.append(term.dim("Latency: "))
+    sb.append(lat)
+    sb.append("  ")
+    sb.append(term.dim("Size: "))
+    sb.append(sz)
+    sb.append("  ")
+    sb.append(term.dim("Proto: "))
+    sb.append(proto)
+    sb.append("\n")
+
+    if show_headers and resp.headers.len() > 0 {
+        sb.append("\n")
+        sb.append(term.dim("--- Headers ---"))
+        sb.append("\n")
+        sb.append(format_headers_table(resp.headers, is_light))
+    }
+
+    if show_body and resp.body.len() > 0 {
+        sb.append("\n")
+        sb.append(highlight_payload(resp.body, resp.content_type, is_light))
+        sb.append("\n")
+    }
+
+    return sb.to_string()
+}

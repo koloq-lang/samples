@@ -1,0 +1,217 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Monitor - Embedded HTTP REST Server & Web Dashboard
+// ===========================================================================
+
+module monitor
+
+import net.http
+import net.url
+import net
+import io
+import io.file
+import fs
+import encoding.json
+
+// net.http serves each connection in an actor of its own, so the handlers below run
+// concurrently. The state they share -- the collector, the alert engine, the dashboard
+// page read once -- belongs to one actor, MonitorState; a handler asks it by a message.
+export actor class MonitorState extends Actor {
+    private var collector : SystemCollector
+    private var alert_engine : AlertEngine
+    private var dashboard : string
+
+    fn init() {
+        self.collector = SystemCollector()
+        self.alert_engine = AlertEngine()
+        self.dashboard = ""
+    }
+
+    fn dashboard_html() var -> string {
+        if self.dashboard.len() == 0 {
+            self.dashboard = _read_dashboard_html()
+        }
+        return self.dashboard
+    }
+
+    fn health_json() -> string {
+        var obj : encoding.json.JsonValue = encoding.json.json_object()
+        obj.set("status", encoding.json.json_string("ok"))
+        obj.set("uptime_seconds", encoding.json.json_int(self.collector.uptime_seconds()))
+        return encoding.json.stringify(obj)
+    }
+
+    fn host_json() -> string {
+        var host : HostInfo = self.collector.collect_host_info()
+        return host.to_json()
+    }
+
+    fn metrics_json() -> string {
+        var frame : TelemetryFrame = self.collector.collect_telemetry("/")
+        return frame.to_json()
+    }
+
+    fn alerts_json() -> string {
+        var host : HostInfo = self.collector.collect_host_info()
+        var frame : TelemetryFrame = self.collector.collect_telemetry("/")
+        var events : array<AlertEvent, 0> = self.alert_engine.evaluate(frame, host)
+        var arr : encoding.json.JsonValue = encoding.json.json_array()
+        var i : int32 = 0
+        while i < events.len() {
+            var ev : AlertEvent = events[i]
+            var item : encoding.json.JsonValue = encoding.json.json_object()
+            item.set("metric_name", encoding.json.json_string(ev.metric_name))
+            item.set("level", encoding.json.json_string(ev.level))
+            item.set("is_critical", encoding.json.json_bool(ev.is_critical))
+            item.set("current_val", encoding.json.json_string(ev.current_val))
+            item.set("threshold_val", encoding.json.json_string(ev.threshold_val))
+            item.set("summary", encoding.json.json_string(ev.summary()))
+            item.set("html_report", encoding.json.json_string(ev.html_report))
+            arr.push(item)
+            i = i + 1
+        }
+        return encoding.json.stringify(arr)
+    }
+}
+
+// The one MonitorState, spawned by create_http_server (before any connection) or by the
+// first dispatch_route.
+var _states : array<MonitorState> = []
+
+fn _state() -> MonitorState {
+    if _states.len() == 0 {
+        _states = [spawn<MonitorState>()]
+    }
+    return _states[0]
+}
+
+fn _read_dashboard_html() -> string {
+    for var path in ["resources/dashboard.html", "Monitor/resources/dashboard.html"] {
+        if fs.exists(path) {
+            try {
+                return io.file.read_file(path)
+            } catch {
+                // Ignore and try the next one
+            }
+        }
+    }
+    return "<!DOCTYPE html><html><head><title>Monitor</title></head><body><h1>Monitor Telemetry Dashboard</h1><p>Embedded fallback page.</p></body></html>"
+}
+
+export fn json_response(status : int32, body : string) -> net.http.Response {
+    var resp : net.http.Response = net.http.Response(status)
+    resp.headers().set("Content-Type", "application/json; charset=utf-8")
+    resp.headers().set("Access-Control-Allow-Origin", "*")
+    resp.set_body(body.bytes())
+    return resp
+}
+
+export fn html_response(status : int32, body : string) -> net.http.Response {
+    var resp : net.http.Response = net.http.Response(status)
+    resp.headers().set("Content-Type", "text/html; charset=utf-8")
+    resp.headers().set("Access-Control-Allow-Origin", "*")
+    resp.set_body(body.bytes())
+    return resp
+}
+
+export fn handle_index(req : net.http.Request) -> net.http.Response {
+    var state : MonitorState = _state()
+    val html : string = await state.dashboard_html()
+    return html_response(net.http.STATUS_OK, html)
+}
+
+export fn handle_health(req : net.http.Request) -> net.http.Response {
+    var state : MonitorState = _state()
+    val body : string = await state.health_json()
+    return json_response(net.http.STATUS_OK, body)
+}
+
+export fn handle_host(req : net.http.Request) -> net.http.Response {
+    var state : MonitorState = _state()
+    val body : string = await state.host_json()
+    return json_response(net.http.STATUS_OK, body)
+}
+
+export fn handle_metrics(req : net.http.Request) -> net.http.Response {
+    var state : MonitorState = _state()
+    val body : string = await state.metrics_json()
+    return json_response(net.http.STATUS_OK, body)
+}
+
+export fn handle_processes(req : net.http.Request) -> net.http.Response {
+    var all_procs : array<ProcessEntry, 0> = ProcessInspector.list_processes()
+    var sorted : array<ProcessEntry, 0> = ProcessInspector.sort_by_cpu(all_procs)
+    var top : array<ProcessEntry, 0> = ProcessInspector.top_n(sorted, 50)
+    var arr : encoding.json.JsonValue = encoding.json.json_array()
+    var i : int32 = 0
+    while i < top.len() {
+        arr.push(top[i].to_json_val())
+        i = i + 1
+    }
+    return json_response(net.http.STATUS_OK, encoding.json.stringify(arr))
+}
+
+export fn handle_alerts(req : net.http.Request) -> net.http.Response {
+    var state : MonitorState = _state()
+    val body : string = await state.alerts_json()
+    return json_response(net.http.STATUS_OK, body)
+}
+
+export fn create_http_server() -> net.http.Server {
+    _ = _state()
+    var srv : net.http.Server = net.http.Server()
+    srv.route(net.http.Method.GET, "/", handle_index)
+    srv.route(net.http.Method.GET, "/api/v1/health", handle_health)
+    srv.route(net.http.Method.GET, "/api/v1/host", handle_host)
+    srv.route(net.http.Method.GET, "/api/v1/metrics", handle_metrics)
+    srv.route(net.http.Method.GET, "/api/v1/processes", handle_processes)
+    srv.route(net.http.Method.GET, "/api/v1/alerts", handle_alerts)
+    return srv
+}
+
+export fn dispatch_route(method : enum net.http.Method, path : string) -> net.http.Response {
+    var dummy_url : net.url.Url = net.url.parse("http://localhost" + path)
+    var req : net.http.Request = net.http.Request(method, dummy_url)
+    if method == net.http.Method.GET {
+        if path == "/" {
+            return handle_index(req)
+        }
+        if path == "/api/v1/health" {
+            return handle_health(req)
+        }
+        if path == "/api/v1/host" {
+            return handle_host(req)
+        }
+        if path == "/api/v1/metrics" {
+            return handle_metrics(req)
+        }
+        if path == "/api/v1/processes" {
+            return handle_processes(req)
+        }
+        if path == "/api/v1/alerts" {
+            return handle_alerts(req)
+        }
+    }
+    var err_obj : encoding.json.JsonValue = encoding.json.json_object()
+    err_obj.set("error", encoding.json.json_string("not found"))
+    return json_response(net.http.STATUS_NOT_FOUND, encoding.json.stringify(err_obj))
+}
+
+export class HttpMonitorServer {
+    var host : string
+    var port : int32
+    var server : net.http.Server
+
+    fn init(host : string = "127.0.0.1", port : int32 = 8080) {
+        self.host = host
+        self.port = port
+        self.server = create_http_server()
+    }
+
+    fn listen() var {
+        var addr : string = self.host + ":" + self.port.to_string()
+        io.println("Monitor HTTP server listening on http://" + addr)
+        self.server.listen(addr)
+    }
+}

@@ -1,0 +1,232 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - File dialogs (Open, New, Save As)
+// ===========================================================================
+
+program money
+
+import tui
+import term
+import fs
+
+// ===========================================================================
+// 1. Open Wallet window
+// ===========================================================================
+
+class OpenFileWindowView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var fd : tui.FileDialog
+    var i18n : I18n
+
+    fn init(desk : tui.Desktop, win : tui.Window, i18n : I18n, initial_dir : string = ".") var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.i18n = i18n
+        self.fd = tui.FileDialog(i18n.t("dialog.file_open.title"), initial_dir, "*.money", false)
+        self.fd.with_buttons(i18n.t("btn.open"), i18n.t("btn.cancel"))
+        self.fd.apply_light_theme()
+        self.fd.with_window_child(true)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        self.fd.render(area, buf)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        var handled : bool = self.fd.handle_event(ev)
+        if self.fd.is_confirmed {
+            DesktopActions.wallet_to_open = self.fd.get_selected_path()
+            DesktopActions.wallet_open_confirmed = true
+            self.desk.remove_window(self.win)
+            return true
+        }
+        if self.fd.is_cancelled {
+            self.desk.remove_window(self.win)
+            return true
+        }
+        return handled
+    }
+}
+
+class OpenFileWindow {
+    var win : tui.Window
+    var view : OpenFileWindowView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, i18n : I18n, initial_dir : string = "") -> OpenFileWindow {
+        var start_d : string = initial_dir
+        if start_d.len() == 0 or start_d == "." {
+            try {
+                start_d = fs.cwd()
+            } catch {
+                start_d = "."
+            }
+        }
+        var dlg : OpenFileWindow = OpenFileWindow()
+        dlg.win = tui.Window(i18n.t("dialog.file_open.title"), tui.Rect(6, 2, 66, 18))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.win.body_bg = tui.Color.indexed(7)
+        dlg.win.body_fg = tui.Color.black()
+        dlg.view = OpenFileWindowView(desk, dlg.win, i18n, start_d)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 2. New Wallet window
+// ===========================================================================
+
+class NewFileWindowView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var fd : tui.FileDialog
+    var i18n : I18n
+
+    fn init(desk : tui.Desktop, win : tui.Window, i18n : I18n, initial_dir : string = ".") var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.i18n = i18n
+        self.fd = tui.FileDialog(i18n.t("dialog.file_new.title"), initial_dir, "*.money", true)
+        self.fd.with_buttons(i18n.t("btn.create"), i18n.t("btn.cancel"))
+        self.fd.set_filename("portefeuille.money")
+        self.fd.apply_light_theme()
+        self.fd.with_window_child(true)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        self.fd.render(area, buf)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        var handled : bool = self.fd.handle_event(ev)
+        if self.fd.is_confirmed {
+            DesktopActions.wallet_to_new = self.fd.get_selected_path()
+            DesktopActions.wallet_new_confirmed = true
+            self.desk.remove_window(self.win)
+            return true
+        }
+        if self.fd.is_cancelled {
+            self.desk.remove_window(self.win)
+            return true
+        }
+        return handled
+    }
+}
+
+class NewFileWindow {
+    var win : tui.Window
+    var view : NewFileWindowView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, i18n : I18n, initial_dir : string = "") -> NewFileWindow {
+        var start_d : string = initial_dir
+        if start_d.len() == 0 or start_d == "." {
+            try {
+                start_d = fs.cwd()
+            } catch {
+                start_d = "."
+            }
+        }
+        var dlg : NewFileWindow = NewFileWindow()
+        dlg.win = tui.Window(i18n.t("dialog.file_new.title"), tui.Rect(6, 2, 66, 18))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.win.body_bg = tui.Color.indexed(7)
+        dlg.win.body_fg = tui.Color.black()
+        dlg.view = NewFileWindowView(desk, dlg.win, i18n, start_d)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 3. Save As window
+// ===========================================================================
+
+class SaveAsFileWindowView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var fd : tui.FileDialog
+    var i18n : I18n
+
+    fn init(desk : tui.Desktop, win : tui.Window, i18n : I18n, initial_dir : string = "", default_filename : string = "portefeuille.money") var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.i18n = i18n
+        self.fd = tui.FileDialog(i18n.t("dialog.file_save_as.title"), initial_dir, "*.money", true)
+        self.fd.with_buttons(i18n.t("btn.save"), i18n.t("btn.cancel"))
+        self.fd.set_filename(default_filename)
+        self.fd.apply_light_theme()
+        self.fd.with_window_child(true)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        self.fd.render(area, buf)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        var handled : bool = self.fd.handle_event(ev)
+        if self.fd.is_confirmed {
+            DesktopActions.wallet_to_save_as = self.fd.get_selected_path()
+            DesktopActions.wallet_save_as_confirmed = true
+            self.desk.remove_window(self.win)
+            return true
+        }
+        if self.fd.is_cancelled {
+            self.desk.remove_window(self.win)
+            return true
+        }
+        return handled
+    }
+}
+
+class SaveAsFileWindow {
+    var win : tui.Window
+    var view : SaveAsFileWindowView
+
+    fn init() var {}
+
+    static fn _extract_filename(path : string) -> string {
+        var i : int32 = path.len() - 1
+        while i >= 0 {
+            if path[i:i + 1] == "/" or path[i:i + 1] == "\\" {
+                return path.substring(i + 1, path.len())
+            }
+            i = i - 1
+        }
+        return path
+    }
+
+    static fn create(desk : tui.Desktop, i18n : I18n, initial_dir : string = "", current_file : string = "") -> SaveAsFileWindow {
+        var start_d : string = initial_dir
+        if start_d.len() == 0 or start_d == "." {
+            try {
+                start_d = fs.cwd()
+            } catch {
+                start_d = "."
+            }
+        }
+        var def_name : string = "portefeuille.money"
+        if current_file.len() > 0 {
+            var extracted : string = SaveAsFileWindow._extract_filename(current_file)
+            if extracted.len() > 0 {
+                def_name = extracted
+            }
+        }
+        var dlg : SaveAsFileWindow = SaveAsFileWindow()
+        dlg.win = tui.Window(i18n.t("dialog.file_save_as.title"), tui.Rect(6, 2, 66, 18))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.win.body_bg = tui.Color.indexed(7)
+        dlg.win.body_fg = tui.Color.black()
+        dlg.view = SaveAsFileWindowView(desk, dlg.win, i18n, start_d, def_name)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}

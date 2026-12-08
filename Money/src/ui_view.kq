@@ -1,0 +1,174 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Rich Content View (styled rendering: gray theme, hotkeys and tables)
+// ===========================================================================
+
+program money
+
+import tui
+import term
+
+class RichContentView extends tui.Widget {
+    var lines : array<string, 0>
+    var alignment : enum tui.Alignment
+    var vertical_alignment : enum tui.VerticalAlignment
+
+    fn init() var {
+        super.init(false)
+        self.lines = []
+        self.alignment = tui.Alignment.LEFT
+        self.vertical_alignment = tui.VerticalAlignment.TOP
+    }
+
+    fn init(content : string) var {
+        super.init(false)
+        self.lines = []
+        self.alignment = tui.Alignment.LEFT
+        self.vertical_alignment = tui.VerticalAlignment.TOP
+        self.set_text(content)
+    }
+
+    fn set_text(content : string) var {
+        self.lines = content.split("\n")
+        self.is_dirty = true
+    }
+
+    fn set_alignment(h : enum tui.Alignment, v : enum tui.VerticalAlignment) var {
+        self.alignment = h
+        self.vertical_alignment = v
+        self.is_dirty = true
+    }
+
+    fn set_horizontal_alignment(h : enum tui.Alignment) var {
+        self.alignment = h
+        self.is_dirty = true
+    }
+
+    fn set_vertical_alignment(v : enum tui.VerticalAlignment) var {
+        self.vertical_alignment = v
+        self.is_dirty = true
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var hotkey_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+        var table_border_style : tui.Style = tui.Style(tui.Color.indexed(18), bg_col)
+        var table_text_style : tui.Style = tui.Style(tui.Color.indexed(18), bg_col)
+        var negative_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+        var positive_style : tui.Style = tui.Style(tui.Color.indexed(28), bg_col)
+        var header_title_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+
+        // Uniform gray background over the whole inside of the window
+        buf.fill(area, ' ', default_style)
+
+        var content_h : int32 = self.lines.len()
+        var start_y : int32 = area.y
+        if self.vertical_alignment == tui.VerticalAlignment.CENTER {
+            if content_h < area.height {
+                start_y = area.y + (area.height - content_h) / 2
+            }
+        } else if self.vertical_alignment == tui.VerticalAlignment.BOTTOM {
+            if content_h < area.height {
+                start_y = area.y + area.height - content_h
+            }
+        }
+
+        var y_idx : int32 = 0
+        while y_idx < self.lines.len() {
+            var cur_y : int32 = start_y + y_idx
+            if cur_y >= area.y and cur_y < (area.y + area.height) {
+                var line_str : string = self.lines[y_idx]
+
+                var is_table_row : bool = line_str.contains("│") or line_str.contains("┌") or line_str.contains("├") or line_str.contains("└")
+                var is_title : bool = line_str.starts_with("===") or line_str.starts_with("Account:")
+
+                var line_len : int32 = line_str.len()
+                var line_w : int32 = 0
+                var j : int32 = 0
+                while j < line_len {
+                    var cw : int32 = term.char_width(line_str[j])
+                    if cw <= 0 { cw = 1 }
+                    line_w = line_w + cw
+                    j = j + 1
+                }
+
+                var cur_x : int32 = area.x
+                if self.alignment == tui.Alignment.CENTER {
+                    if line_w < area.width {
+                        cur_x = area.x + (area.width - line_w) / 2
+                    }
+                } else if self.alignment == tui.Alignment.RIGHT {
+                    if line_w < area.width {
+                        cur_x = area.x + area.width - line_w
+                    }
+                }
+
+                var in_bracket : bool = false
+                var in_neg : bool = false
+                var i : int32 = 0
+
+                while i < line_len and cur_x < (area.x + area.width) {
+                    var ch : char = line_str[i]
+
+                    if ch == '[' {
+                        in_bracket = true
+                    }
+
+                    // A negative amount: '-' followed by a digit
+                    if ch == '-' and (i + 1) < line_len {
+                        var nc : char = line_str[i + 1]
+                        var n_code : int32 = cast<int32>(nc)
+                        if (n_code >= 48 and n_code <= 57) or nc == ' ' {
+                            in_neg = true
+                        }
+                    }
+
+                    var st : tui.Style = default_style
+
+                    if in_bracket {
+                        st = hotkey_style
+                    } else if in_neg {
+                        st = negative_style
+                        if ch == ' ' and (i + 1) < line_len and line_str[i + 1] != '€' and line_str[i + 1] != '$' {
+                            in_neg = false
+                        } else if ch == '│' or ch == ')' or ch == ',' {
+                            in_neg = false
+                        }
+                    } else if is_table_row {
+                        if ch == '│' or ch == '┌' or ch == '┬' or ch == '┐' or ch == '├' or ch == '┼' or ch == '┤' or ch == '└' or ch == '┴' or ch == '┘' or ch == '─' or ch == '═' or ch == '║' {
+                            st = table_border_style
+                        } else if ch == '+' {
+                            st = positive_style
+                        } else {
+                            st = table_text_style
+                        }
+                    } else if is_title {
+                        st = header_title_style
+                    }
+
+                    var w : int32 = term.char_width(ch)
+                    if w <= 0 { w = 1 }
+
+                    if cur_x >= area.x {
+                        buf.set(cur_x, cur_y, ch, st)
+                    }
+                    cur_x = cur_x + w
+
+                    if ch == ']' {
+                        in_bracket = false
+                    }
+                    if in_neg and (ch == '€' or ch == '$') {
+                        in_neg = false
+                    }
+
+                    i = i + 1
+                }
+            }
+            y_idx = y_idx + 1
+        }
+    }
+}

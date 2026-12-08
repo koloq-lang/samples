@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Monitor - WebSocket Telemetry Streamer
+// ===========================================================================
+
+module monitor
+
+import net.websocket
+import io
+import time
+
+export class WebSocketBroadcaster {
+    var clients : array<net.websocket.WebSocket, 0>
+
+    fn init() {
+        self.clients = []
+    }
+
+    fn add_client(ws : net.websocket.WebSocket) var {
+        self.clients.append(ws)
+    }
+
+    fn client_count() -> int32 {
+        return self.clients.len()
+    }
+
+    fn broadcast_frame(frame : TelemetryFrame) var -> int32 {
+        var json_str : string = frame.to_json()
+        var active : array<net.websocket.WebSocket, 0> = []
+        var delivered : int32 = 0
+        var i : int32 = 0
+        while i < self.clients.len() {
+            var client : net.websocket.WebSocket = self.clients[i]
+            if client.is_open() {
+                try {
+                    client.send_text(json_str)
+                    active.append(client)
+                    delivered = delivered + 1
+                } catch {
+                    // Client disconnected, drop from active list
+                }
+            }
+            i = i + 1
+        }
+        self.clients = active
+        return delivered
+    }
+
+    fn close_all() var {
+        var i : int32 = 0
+        while i < self.clients.len() {
+            try {
+                self.clients[i].close()
+            } catch {
+            }
+            i = i + 1
+        }
+        self.clients = []
+    }
+}
+
+export class WebSocketTelemetryServer {
+    var host : string
+    var port : uint16
+    var broadcaster : WebSocketBroadcaster
+
+    fn init() {
+        self.host = "127.0.0.1"
+        self.port = cast<uint16>(8081)
+        self.broadcaster = WebSocketBroadcaster()
+    }
+
+    fn init(host : string, port : uint16) {
+        self.host = host
+        self.port = port
+        self.broadcaster = WebSocketBroadcaster()
+    }
+
+    fn get_broadcaster() -> WebSocketBroadcaster {
+        return self.broadcaster
+    }
+
+    fn bind_server() -> net.websocket.WebSocketServer {
+        return net.websocket.WebSocketServer.listen_on(self.host, self.port)
+    }
+}

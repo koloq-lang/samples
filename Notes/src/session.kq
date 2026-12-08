@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Notes - The client's session: where it signed in, and its token, on disk
+// ===========================================================================
+
+module notes
+
+import root
+import stdext
+import fs
+import io.file
+import appdata
+import crypto
+import crypto.kdf
+import crypto.cipher
+import encoding.json
+import encoding.codecs
+import net.oauth
+
+/# A session file that cannot be read: damaged, or the wrong passphrase. #/
+export class SessionException extends root.Exception {
+    fn init(message : string) {
+        super.init()
+        self.message = message
+    }
+}
+
+fn derive_key(passphrase : string, salt : array<uint8>) -> array<uint8> {
+    return crypto.kdf.argon2id(passphrase.bytes(), salt, 2, 19456, 1, crypto.cipher.KEY_SIZE)
+}
+
+/#
+Encrypts `text` under a passphrase: an Argon2id key, AES-256-GCM. The result is a
+JSON object with the salt, the nonce and the ciphertext.
+#/
+export fn seal_text(text : string, passphrase : string) -> string {
+    val salt : array<uint8> = crypto.random_bytes(16)
+    val nonce : array<uint8> = crypto.cipher.random_nonce()
+    val sealed : array<uint8> = crypto.cipher.seal(crypto.cipher.AeadAlgorithm.AES_256_GCM, derive_key(passphrase, salt), nonce, text.bytes(), "notes-session".bytes())
+    var doc : encoding.json.JsonValue = encoding.json.json_object()
+    doc.set("sealed", encoding.json.json_string("argon2id+aes-256-gcm"))
+    doc.set("salt", encoding.json.json_string(encoding.codecs.base64_encode(salt)))
+    doc.set("nonce", encoding.json.json_string(encoding.codecs.base64_encode(nonce)))
+    doc.set("data", encoding.json.json_string(encoding.codecs.base64_encode(sealed)))
+    return encoding.json.stringify(doc)
+}
+
+/# Reads back what `seal_text` wrote. @throws SessionException With the wrong passphrase. #/
+export fn open_text(sealed : string, passphrase : string) -> string {
+    try {
+        val doc : encoding.json.JsonValue = encoding.json.parse(sealed)
+        val salt : array<uint8> = encoding.codecs.base64_decode(doc.get("salt").as_string())
+        val nonce : array<uint8> = encoding.codecs.base64_decode(doc.get("nonce").as_string())
+        val data : array<uint8> = encoding.codecs.base64_decode(doc.get("data").as_string())
+        return crypto.cipher.open(crypto.cipher.AeadAlgorithm.AES_256_GCM, derive_key(passphrase, salt), nonce, data, "notes-session".bytes()).from_utf8()
+    } catch (e : root.Exception) {
+        throw SessionException("the session cannot be read: wrong passphrase, or a damaged file")
+    }
+    return ""
+}
+
+/#
+What the client keeps between two commands: the server it signed in to, its
+client identifier, and its token. `net.oauth` stores nothing: this is the
+application's part. The file is private to the user (mode 600); with a
+passphrase (`NXNOTES_PASSPHRASE`), the token in it is encrypted.
+#/
+export class Session {
+    var url : string
+    var client_id : string
+    var token : net.oauth.Token
+    private var file : string
+    private var passphrase : string
+
+    fn init(file : string, passphrase : string) {
+        self.url = ""
+        self.client_id = ""
+        self.token = net.oauth.Token()
+        self.file = file
+        self.passphrase = passphrase
+    }
+
+    /# The session file of this user (`session.json` in the data of `notes`). #/
+    static fn default_file() -> string {
+        return appdata.data_path("notes", "session.json")
+    }
+
+    /# Whether a session was saved. #/
+    fn exists() -> bool {
+        return fs.exists(self.file)
+    }
+
+    /# Writes the session. #/
+    fn save() {
+        var doc : encoding.json.JsonValue = encoding.json.json_object()
+        doc.set("url", encoding.json.json_string(self.url))
+        doc.set("client_id", encoding.json.json_string(self.client_id))
+        if self.passphrase.len() > 0 {
+            doc.set("token", encoding.json.parse(seal_text(self.token.to_json(), self.passphrase)))
+        } else {
+            doc.set("token", encoding.json.parse(self.token.to_json()))
+        }
+        fs.write_text_atomic(self.file, encoding.json.stringify(doc))
+        fs.set_mode(self.file, 384)     // 0600
+    }
+
+    /# Reads the session. @throws SessionException If there is none, or it cannot be read. #/
+    fn load() var {
+        if not fs.exists(self.file) {
+            throw SessionException("not signed in: run `notes login` first")
+        }
+        var doc : encoding.json.JsonValue = encoding.json.json_null()
+        try {
+            doc = encoding.json.parse(io.file.read_file(self.file))
+            self.url = doc.get("url").as_string()
+            self.client_id = doc.get("client_id").as_string()
+        } catch (e : root.Exception) {
+            throw SessionException("the session cannot be read: a damaged file")
+        }
+        val kept : encoding.json.JsonValue = doc.get("token")
+        if kept.has("sealed") {
+            if self.passphrase.len() == 0 {
+                throw SessionException("the session is encrypted: set NXNOTES_PASSPHRASE")
+            }
+            self.token = net.oauth.Token.from_json(open_text(encoding.json.stringify(kept), self.passphrase))
+        } else {
+            self.token = net.oauth.Token.from_json(encoding.json.stringify(kept))
+        }
+    }
+
+    /# Forgets the session. #/
+    fn clear() {
+        if fs.exists(self.file) {
+            fs.remove(self.file)
+        }
+    }
+}

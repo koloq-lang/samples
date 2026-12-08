@@ -1,0 +1,180 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Vault - Terminal UI & ANSI Formatting
+// ===========================================================================
+
+module vault
+
+import io
+import term
+
+export class UiColor {
+    fn init() {}
+
+    static fn bold(text : string) -> string {
+        return term.bold(text)
+    }
+
+    static fn dim(text : string) -> string {
+        return term.dim(text)
+    }
+
+    static fn red(text : string) -> string {
+        return term.red(text)
+    }
+
+    static fn green(text : string) -> string {
+        return term.green(text)
+    }
+
+    static fn yellow(text : string) -> string {
+        return term.yellow(text)
+    }
+
+    static fn blue(text : string) -> string {
+        return term.blue(text)
+    }
+
+    static fn magenta(text : string) -> string {
+        return term.magenta(text)
+    }
+
+    static fn cyan(text : string) -> string {
+        return term.cyan(text)
+    }
+
+    static fn bold_cyan(text : string) -> string {
+        return term.bold(term.cyan(text))
+    }
+
+    static fn bold_green(text : string) -> string {
+        return term.bold(term.green(text))
+    }
+
+    static fn bold_red(text : string) -> string {
+        return term.bold(term.red(text))
+    }
+}
+
+export class UiHelper {
+    fn init() {}
+
+    static fn mask_string(secret_str : string) -> string {
+        if secret_str.len() == 0 {
+            return ""
+        }
+        return "********"
+    }
+
+    static fn render_entropy_badge(bits : float64) -> string {
+        var b_int : int32 = cast<int32>(bits)
+        var msg : string = "{b_int} bits"
+        if bits < 40.0 {
+            return UiColor.bold_red("[VERY WEAK : " + msg + "]")
+        } else if bits < 60.0 {
+            return UiColor.red("[WEAK : " + msg + "]")
+        } else if bits < 80.0 {
+            return UiColor.yellow("[FAIR : " + msg + "]")
+        } else if bits < 100.0 {
+            return UiColor.green("[STRONG : " + msg + "]")
+        } else {
+            return UiColor.bold_cyan("[MILITARY : " + msg + "]")
+        }
+    }
+
+    static fn pad_right(str_val : string, target_len : int32) -> string {
+        var res : string = str_val
+        while res.len() < target_len {
+            res = res + " "
+        }
+        return res
+    }
+
+    static fn pad_left(str_val : string, target_len : int32) -> string {
+        var pad : string = ""
+        var needed : int32 = target_len - str_val.len()
+        var i : int32 = 0
+        while i < needed {
+            pad = pad + " "
+            i = i + 1
+        }
+        return pad + str_val
+    }
+}
+
+export class UiTable {
+    var headers : array<string, 0>
+    var widths  : array<int32, 0>
+    var rows    : array<array<string, 0>, 0>
+
+    fn init(headers : array<string, 0>, widths : array<int32, 0>) {
+        self.headers = headers
+        self.widths = widths
+        self.rows = []
+    }
+
+    fn add_row(row : array<string, 0>) var {
+        self.rows.append(row)
+    }
+
+    fn render() -> string {
+        var out : string = ""
+        
+        // Top separator line
+        var sep : string = "+"
+        var col_idx : int32 = 0
+        while col_idx < self.widths.len() {
+            var w : int32 = self.widths[col_idx]
+            var d : int32 = 0
+            var dash : string = ""
+            while d < w + 2 {
+                dash = dash + "-"
+                d = d + 1
+            }
+            sep = sep + dash + "+"
+            col_idx = col_idx + 1
+        }
+        out = out + sep + "\n"
+
+        // Table headers
+        var h_line : string = "|"
+        col_idx = 0
+        while col_idx < self.headers.len() {
+            var h_text : string = self.headers[col_idx]
+            var w : int32 = self.widths[col_idx]
+            if h_text.len() > w {
+                h_text = h_text[0:w]
+            }
+            h_line = h_line + " " + UiHelper.pad_right(h_text, w) + " |"
+            col_idx = col_idx + 1
+        }
+        out = out + h_line + "\n"
+        out = out + sep + "\n"
+
+        // Data rows
+        var r_idx : int32 = 0
+        while r_idx < self.rows.len() {
+            var row : array<string, 0> = self.rows[r_idx]
+            var r_line : string = "|"
+            col_idx = 0
+            while col_idx < self.widths.len() {
+                var cell : string = ""
+                if col_idx < row.len() {
+                    cell = row[col_idx]
+                }
+                var w : int32 = self.widths[col_idx]
+                if cell.len() > w {
+                    cell = cell[0:w]
+                }
+                r_line = r_line + " " + UiHelper.pad_right(cell, w) + " |"
+                col_idx = col_idx + 1
+            }
+            out = out + r_line + "\n"
+            r_idx = r_idx + 1
+        }
+
+        out = out + sep + "\n"
+        return out
+    }
+}

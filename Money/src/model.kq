@@ -1,0 +1,628 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Domain model and entities
+// ===========================================================================
+
+program money
+
+import datetime
+
+class Currency {
+    var code : string
+    var name : string
+    var symbol : string
+    var decimals : int32
+    var description : string
+
+    fn init(code : string, name : string, symbol : string, decimals : int32, desc : string) var {
+        self.code = code
+        self.name = name
+        self.symbol = symbol
+        self.decimals = decimals
+        self.description = desc
+    }
+}
+
+class Category {
+    var id : string
+    var name : string
+    var kind : string
+    var icon : string
+    var color : string
+    var description : string
+
+    fn init(id : string, name : string, kind : string, icon : string, color : string, desc : string) var {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.icon = icon
+        self.color = color
+        self.description = desc
+    }
+}
+
+class Account {
+    var id : string
+    var name : string
+    var kind : string
+    var currency : string
+    var icon : string
+    var color : string
+    var description : string
+    var initial_balance : float64
+    var opening_date : string
+
+    fn init(id : string, name : string, kind : string, currency : string, icon : string, color : string, desc : string, init_bal : float64, op_date : string) var {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.currency = currency
+        self.icon = icon
+        self.color = color
+        self.description = desc
+        self.initial_balance = init_bal
+        self.opening_date = op_date
+    }
+}
+
+class Transaction {
+    var id : string
+    var account_id : string
+    var date : string
+    var payee : string
+    var description : string
+    var category_id : string
+    var amount : float64
+    var kind : string
+    var reconciled : bool
+    var transfer_account_id : string
+
+    fn init(id : string, acc_id : string, date : string, payee : string, desc : string, cat_id : string, amt : float64, kind : string, rec : bool, trans_acc_id : string) var {
+        self.id = id
+        self.account_id = acc_id
+        self.date = date
+        self.payee = payee
+        self.description = desc
+        self.category_id = cat_id
+        self.amount = amt
+        self.kind = kind
+        self.reconciled = rec
+        self.transfer_account_id = trans_acc_id
+    }
+}
+
+class ScheduledTransaction {
+    var id : string
+    var account_id : string
+    var payee : string
+    var description : string
+    var category_id : string
+    var amount : float64
+    var kind : string
+    var start_date : string
+    var recurrence_type : string
+    var recurrence_interval : int32
+    var day_of_month : int32
+    var next_due_date : string
+    var end_date : string
+    var auto_post : bool
+
+    fn init(id : string, acc_id : string, payee : string, desc : string, cat_id : string, amt : float64, kind : string, start_date : string, rec_type : string, rec_int : int32, dom : int32, next_due : string, end_date : string, auto_post : bool) var {
+        self.id = id
+        self.account_id = acc_id
+        self.payee = payee
+        self.description = desc
+        self.category_id = cat_id
+        self.amount = amt
+        self.kind = kind
+        self.start_date = start_date
+        self.recurrence_type = rec_type
+        self.recurrence_interval = rec_int
+        self.day_of_month = dom
+        self.next_due_date = next_due
+        self.end_date = end_date
+        self.auto_post = auto_post
+    }
+}
+
+class Budget {
+    var id : string
+    var category_id : string
+    var period : string
+    var amount_limit : float64
+    var alert_threshold_percent : int32
+
+    fn init(id : string, cat_id : string, period : string, limit : float64, alert_pct : int32) var {
+        self.id = id
+        self.category_id = cat_id
+        self.period = period
+        self.amount_limit = limit
+        self.alert_threshold_percent = alert_pct
+    }
+}
+
+class Report {
+    var id : string
+    var name : string
+    var report_type : string
+    var period : string
+
+    fn init(id : string, name : string, r_type : string, period : string) var {
+        self.id = id
+        self.name = name
+        self.report_type = r_type
+        self.period = period
+    }
+}
+
+class WalletMetadata {
+    var title : string
+    var created_at : string
+    var updated_at : string
+    var base_currency : string
+    var language : string
+
+    fn init(title : string, base_curr : string, lang : string) var {
+        self.title = title
+        self.created_at = "2026-10-09T12:00:00Z"
+        self.updated_at = "2026-10-09T12:00:00Z"
+        self.base_currency = base_curr
+        self.language = lang
+    }
+}
+
+class WalletDocument {
+    var format : string
+    var version : int32
+    var metadata : WalletMetadata
+    var currencies : array<Currency, 0>
+    var categories : array<Category, 0>
+    var accounts : array<Account, 0>
+    var transactions : array<Transaction, 0>
+    var scheduled_transactions : array<ScheduledTransaction, 0>
+    var budgets : array<Budget, 0>
+    var reports : array<Report, 0>
+
+    var file_path : string
+    var is_dirty : bool
+
+    fn init() var {
+        self.format = "money"
+        self.version = 1
+        self.metadata = WalletMetadata("Personal Wallet", "EUR", "en")
+        self.currencies = []
+        self.categories = []
+        self.accounts = []
+        self.transactions = []
+        self.scheduled_transactions = []
+        self.budgets = []
+        self.reports = []
+        self.file_path = ""
+        self.is_dirty = false
+    }
+
+    fn get_account_by_id(id : string) -> Account {
+        var i : int32 = 0
+        while i < self.accounts.len() {
+            if self.accounts[i].id == id {
+                return self.accounts[i]
+            }
+            i = i + 1
+        }
+        return Account("", "", "", "", "", "", "", 0.0, "")
+    }
+
+    fn get_category_by_id(id : string) -> Category {
+        var i : int32 = 0
+        while i < self.categories.len() {
+            if self.categories[i].id == id {
+                return self.categories[i]
+            }
+            i = i + 1
+        }
+        return Category("", "", "", "", "", "")
+    }
+
+    fn get_transaction_by_id(id : string) -> Transaction {
+        var i : int32 = 0
+        while i < self.transactions.len() {
+            if self.transactions[i].id == id {
+                return self.transactions[i]
+            }
+            i = i + 1
+        }
+        return Transaction("", "", "", "", "", "", 0.0, "", false, "")
+    }
+
+    fn get_currency_by_code(code : string) -> Currency {
+        var i : int32 = 0
+        while i < self.currencies.len() {
+            if self.currencies[i].code == code {
+                return self.currencies[i]
+            }
+            i = i + 1
+        }
+        return Currency("", "", "", 2, "")
+    }
+
+    fn compute_account_balance(account_id : string) -> float64 {
+        var acc : Account = self.get_account_by_id(account_id)
+        var total : float64 = acc.initial_balance
+        var i : int32 = 0
+        while i < self.transactions.len() {
+            var tx : Transaction = self.transactions[i]
+            if tx.account_id == account_id {
+                total = total + tx.amount
+            }
+            i = i + 1
+        }
+        return total
+    }
+
+    fn compute_account_cleared_balance(account_id : string) -> float64 {
+        var acc : Account = self.get_account_by_id(account_id)
+        var cleared : float64 = acc.initial_balance
+        var i : int32 = 0
+        while i < self.transactions.len() {
+            var tx : Transaction = self.transactions[i]
+            if tx.account_id == account_id and tx.reconciled {
+                cleared = cleared + tx.amount
+            }
+            i = i + 1
+        }
+        return cleared
+    }
+
+    fn add_category(cat : Category) var {
+        self.categories.append(cat)
+        self.is_dirty = true
+    }
+
+    fn update_category(cat : Category) var {
+        var i : int32 = 0
+        while i < self.categories.len() {
+            if self.categories[i].id == cat.id {
+                self.categories[i] = cat
+                self.is_dirty = true
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    fn delete_category(id : string) var {
+        var new_cats : array<Category, 0> = []
+        var i : int32 = 0
+        while i < self.categories.len() {
+            if self.categories[i].id != id {
+                new_cats.append(self.categories[i])
+            }
+            i = i + 1
+        }
+        self.categories = new_cats
+        self.is_dirty = true
+    }
+
+    fn is_category_used(id : string) -> bool {
+        var i : int32 = 0
+        while i < self.transactions.len() {
+            if self.transactions[i].category_id == id {
+                return true
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < self.budgets.len() {
+            if self.budgets[i].category_id == id {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    fn add_currency(cur : Currency) var {
+        self.currencies.append(cur)
+        self.is_dirty = true
+    }
+
+    fn update_currency(cur : Currency) var {
+        var i : int32 = 0
+        while i < self.currencies.len() {
+            if self.currencies[i].code == cur.code {
+                self.currencies[i] = cur
+                self.is_dirty = true
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    fn delete_currency(code : string) var {
+        var new_curs : array<Currency, 0> = []
+        var i : int32 = 0
+        while i < self.currencies.len() {
+            if self.currencies[i].code != code {
+                new_curs.append(self.currencies[i])
+            }
+            i = i + 1
+        }
+        self.currencies = new_curs
+        self.is_dirty = true
+    }
+
+    fn is_currency_used(code : string) -> bool {
+        if self.metadata.base_currency == code {
+            return true
+        }
+        var i : int32 = 0
+        while i < self.accounts.len() {
+            if self.accounts[i].currency == code {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    fn add_account(acc : Account) var {
+        self.accounts.append(acc)
+        self.is_dirty = true
+    }
+
+    fn update_account(acc : Account) var {
+        var i : int32 = 0
+        while i < self.accounts.len() {
+            if self.accounts[i].id == acc.id {
+                self.accounts[i] = acc
+                self.is_dirty = true
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    fn delete_account(id : string) var {
+        var new_accs : array<Account, 0> = []
+        var i : int32 = 0
+        while i < self.accounts.len() {
+            if self.accounts[i].id != id {
+                new_accs.append(self.accounts[i])
+            }
+            i = i + 1
+        }
+        self.accounts = new_accs
+        self.is_dirty = true
+    }
+
+    fn add_transaction(tx : Transaction) var {
+        self.transactions.append(tx)
+        self.is_dirty = true
+    }
+
+    fn update_transaction(tx : Transaction) var {
+        var i : int32 = 0
+        while i < self.transactions.len() {
+            if self.transactions[i].id == tx.id {
+                self.transactions[i] = tx
+                self.is_dirty = true
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    fn delete_transaction(id : string) var {
+        var new_txs : array<Transaction, 0> = []
+        var i : int32 = 0
+        while i < self.transactions.len() {
+            if self.transactions[i].id != id {
+                new_txs.append(self.transactions[i])
+            }
+            i = i + 1
+        }
+        self.transactions = new_txs
+        self.is_dirty = true
+    }
+
+    fn get_scheduled_transaction_by_id(id : string) -> ScheduledTransaction {
+        var i : int32 = 0
+        while i < self.scheduled_transactions.len() {
+            if self.scheduled_transactions[i].id == id {
+                return self.scheduled_transactions[i]
+            }
+            i = i + 1
+        }
+        return ScheduledTransaction("", "", "", "", "", 0.0, "EXPENSE", "", "MONTHLY", 1, 1, "", "", false)
+    }
+
+    fn add_scheduled_transaction(sch : ScheduledTransaction) var {
+        self.scheduled_transactions.append(sch)
+        self.is_dirty = true
+    }
+
+    fn update_scheduled_transaction(sch : ScheduledTransaction) var {
+        var i : int32 = 0
+        while i < self.scheduled_transactions.len() {
+            if self.scheduled_transactions[i].id == sch.id {
+                self.scheduled_transactions[i] = sch
+                self.is_dirty = true
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    fn delete_scheduled_transaction(id : string) var {
+        var new_schs : array<ScheduledTransaction, 0> = []
+        var i : int32 = 0
+        while i < self.scheduled_transactions.len() {
+            if self.scheduled_transactions[i].id != id {
+                new_schs.append(self.scheduled_transactions[i])
+            }
+            i = i + 1
+        }
+        self.scheduled_transactions = new_schs
+        self.is_dirty = true
+    }
+
+    fn advance_scheduled_due_date(st : ScheduledTransaction) -> string {
+        if st.next_due_date.len() != 10 {
+            return st.next_due_date
+        }
+        try {
+            var cur_d : datetime.Date = datetime.Date.parse_iso8601(st.next_due_date)
+            var add_m : int32 = 1
+            if st.recurrence_type == "QUARTERLY" {
+                add_m = 3
+            } else if st.recurrence_type == "ANNUAL" {
+                add_m = 12
+            } else if st.recurrence_interval > 0 {
+                add_m = st.recurrence_interval
+            }
+            var period_to_add : datetime.Period = datetime.Period(0, add_m, 0)
+            var next_d : datetime.Date = cur_d + period_to_add
+            if st.day_of_month >= 1 and st.day_of_month <= 31 {
+                var ny : int32 = next_d.year()
+                var nm : int32 = cast<int32>(next_d.month())
+                var target_d : int32 = st.day_of_month
+                while target_d >= 28 and not datetime.Date.is_valid(ny, nm, target_d) {
+                    target_d = target_d - 1
+                }
+                if datetime.Date.is_valid(ny, nm, target_d) {
+                    next_d = datetime.Date(ny, nm, target_d)
+                }
+            }
+            return next_d.to_iso8601()
+        } catch {
+            return st.next_due_date
+        }
+    }
+
+    fn post_scheduled_transaction(id : string) var -> bool {
+        var i : int32 = 0
+        while i < self.scheduled_transactions.len() {
+            var st : ScheduledTransaction = self.scheduled_transactions[i]
+            if st.id == id {
+                var new_id : string = "tx_" + "{self.transactions.len() + 1}"
+                var new_tx : Transaction = Transaction(
+                    new_id,
+                    st.account_id,
+                    st.next_due_date,
+                    st.payee,
+                    st.description,
+                    st.category_id,
+                    st.amount,
+                    st.kind,
+                    false,
+                    ""
+                )
+                self.add_transaction(new_tx)
+                st.next_due_date = self.advance_scheduled_due_date(st)
+                self.is_dirty = true
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    fn count_due_scheduled_transactions(as_of_date : string) -> int32 {
+        var cnt : int32 = 0
+        var i : int32 = 0
+        while i < self.scheduled_transactions.len() {
+            var due_d : string = self.scheduled_transactions[i].next_due_date
+            if due_d.len() > 0 and due_d <= as_of_date {
+                cnt = cnt + 1
+            }
+            i = i + 1
+        }
+        return cnt
+    }
+
+    fn is_account_used(id : string) -> bool {
+        var i : int32 = 0
+        while i < self.transactions.len() {
+            if self.transactions[i].account_id == id or self.transactions[i].transfer_account_id == id {
+                return true
+            }
+            i = i + 1
+        }
+        i = 0
+        while i < self.scheduled_transactions.len() {
+            if self.scheduled_transactions[i].account_id == id {
+                return true
+            }
+            i = i + 1
+        }
+        return false
+    }
+
+    fn count_account_transactions(id : string) -> int32 {
+        var count : int32 = 0
+        var i : int32 = 0
+        while i < self.transactions.len() {
+            if self.transactions[i].account_id == id or self.transactions[i].transfer_account_id == id {
+                count = count + 1
+            }
+            i = i + 1
+        }
+        return count
+    }
+
+    fn get_budget_by_id(id : string) -> Budget {
+        var i : int32 = 0
+        while i < self.budgets.len() {
+            if self.budgets[i].id == id {
+                return self.budgets[i]
+            }
+            i = i + 1
+        }
+        return Budget("", "", "", 0.0, 0)
+    }
+
+    fn add_budget(b : Budget) var {
+        self.budgets.append(b)
+        self.is_dirty = true
+    }
+
+    fn update_budget(b : Budget) var {
+        var i : int32 = 0
+        while i < self.budgets.len() {
+            if self.budgets[i].id == b.id {
+                self.budgets[i] = b
+                self.is_dirty = true
+                return
+            }
+            i = i + 1
+        }
+    }
+
+    fn delete_budget(id : string) var {
+        var new_b : array<Budget, 0> = []
+        var i : int32 = 0
+        while i < self.budgets.len() {
+            if self.budgets[i].id != id {
+                new_b.append(self.budgets[i])
+            }
+            i = i + 1
+        }
+        self.budgets = new_b
+        self.is_dirty = true
+    }
+
+    fn compute_category_spent(category_id : string) -> float64 {
+        var total : float64 = 0.0
+        var i : int32 = 0
+        while i < self.transactions.len() {
+            var tx : Transaction = self.transactions[i]
+            if tx.category_id == category_id and tx.amount < 0.0 {
+                total = total - tx.amount
+            }
+            i = i + 1
+        }
+        return total
+    }
+}
+

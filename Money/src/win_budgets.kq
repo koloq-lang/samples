@@ -1,0 +1,354 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Budgets window (budgets and envelopes)
+// ===========================================================================
+
+program money
+
+import tui
+import term
+
+class BudgetItem {
+    var id : string
+    var category_id : string
+    var category : string
+    var allocated : string
+    var spent : string
+    var remaining : string
+    var progress : string
+    var amount_limit : float64
+    var spent_val : float64
+
+    fn init(id : string, cat_id : string, cat : string, alloc : string, spent : string, rem : string, prog : string, limit : float64, spent_val : float64) var {
+        self.id = id
+        self.category_id = cat_id
+        self.category = cat
+        self.allocated = alloc
+        self.spent = spent
+        self.remaining = rem
+        self.progress = prog
+        self.amount_limit = limit
+        self.spent_val = spent_val
+    }
+}
+
+class BudgetsView extends tui.Widget {
+    var desk : tui.Desktop
+    var wallet : WalletDocument
+    var i18n : I18n
+    var has_context : bool = false
+    var table : tui.Table
+    var items : array<BudgetItem, 0>
+    var title : string
+
+    fn init() var {
+        super.init(true)
+        self.title = "Budgets"
+
+        var headers : array<string, 0> = ["Category", "Budgeted", "Spent", "Remaining", "Progress"]
+        var widths : array<tui.Constraint, 0> = [
+            tui.Constraint.fill(1),
+            tui.Constraint.fixed(14),
+            tui.Constraint.fixed(14),
+            tui.Constraint.fixed(14),
+            tui.Constraint.fixed(20)
+        ]
+
+        self.table = tui.Table(headers, widths)
+        self.table.set_column_alignment(0, tui.Alignment.LEFT)
+        self.table.set_column_alignment(1, tui.Alignment.RIGHT)
+        self.table.set_column_alignment(2, tui.Alignment.RIGHT)
+        self.table.set_column_alignment(3, tui.Alignment.RIGHT)
+        self.table.set_column_alignment(4, tui.Alignment.CENTER)
+        self.table.set_column_separator("│")
+
+        var sel_st : tui.Style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        self.table.set_selected_style(sel_st)
+        self.table.set_sort(0, true) // Default sort: category, ascending
+    }
+
+    fn load_from_wallet(wallet : WalletDocument) var {
+        self.wallet = wallet
+        self.items = []
+        var i : int32 = 0
+        while i < wallet.budgets.len() {
+            var b : Budget = wallet.budgets[i]
+            var cat : Category = wallet.get_category_by_id(b.category_id)
+            var cat_name : string = cat.name
+            if cat_name == "" { cat_name = b.category_id }
+
+            var spent_val : float64 = wallet.compute_category_spent(b.category_id)
+            var rem_val : float64 = b.amount_limit - spent_val
+            var pct : int32 = 0
+            if b.amount_limit > 0.0 {
+                pct = cast<int32>((spent_val / b.amount_limit) * 100.0)
+            }
+
+            var bar_fill : string = ""
+            var filled_count : int32 = pct / 10
+            if filled_count > 10 { filled_count = 10 }
+            if filled_count < 0 { filled_count = 0 }
+            var fi : int32 = 0
+            while fi < filled_count {
+                bar_fill = bar_fill + "="
+                fi = fi + 1
+            }
+            while fi < 10 {
+                bar_fill = bar_fill + " "
+                fi = fi + 1
+            }
+
+            var prog_bar : string = "[" + bar_fill + "] " + "{pct}%"
+            if pct >= 100 {
+                prog_bar = "[!] " + "[" + bar_fill + "] " + "{pct}%"
+            }
+
+            var base_curr : string = "EUR"
+            if self.wallet.metadata.base_currency.len() > 0 {
+                base_curr = self.wallet.metadata.base_currency
+            }
+            var alloc_str : string = self.i18n.format_currency(b.amount_limit, base_curr)
+            var spent_str : string = self.i18n.format_currency(spent_val, base_curr)
+            var rem_str : string = self.i18n.format_currency(rem_val, base_curr)
+
+            self.items.append(BudgetItem(b.id, b.category_id, cat_name, alloc_str, spent_str, rem_str, prog_bar, b.amount_limit, spent_val))
+            i = i + 1
+        }
+
+        self.refresh_table_rows()
+    }
+
+    fn refresh_table_rows() var {
+        var saved_idx : int32 = self.table.selected_index
+        self.table.clear()
+        var i : int32 = 0
+        while i < self.items.len() {
+            var item : BudgetItem = self.items[i]
+            var row : array<string, 0> = [item.category, item.allocated, item.spent, item.remaining, item.progress]
+            self.table.add_row_with_tag(row, item.id)
+            i = i + 1
+        }
+        self.table.set_selected_index(saved_idx)
+        self.is_dirty = true
+    }
+
+    fn update_headers(i18n : I18n) var {
+        var headers : array<string, 0> = [
+            i18n.t("th.category"),
+            i18n.t("th.budgeted"),
+            i18n.t("th.spent"),
+            i18n.t("th.remaining"),
+            i18n.t("th.progress")
+        ]
+        self.table.set_headers(headers)
+        if self.has_context {
+            self.refresh_table_rows()
+        }
+        self.is_dirty = true
+    }
+
+    fn open_new_dialog() var {
+        if not self.has_context { return }
+        var dlg : BudgetDialogWindow = BudgetDialogWindow.create(
+            self.desk,
+            self.wallet,
+            self.i18n,
+            true,
+            Budget("", "", "MONTHLY", 200.0, 80)
+        )
+        self.desk.add_window(dlg.win)
+        self.desk.bring_to_front(dlg.win)
+    }
+
+    fn open_edit_dialog() var {
+        if not self.has_context { return }
+        var sel_id : string = self.table.get_selected_tag()
+        if sel_id.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.items.len() {
+            sel_id = self.items[self.table.selected_index].id
+        }
+        if sel_id.len() > 0 {
+            var b : Budget = self.wallet.get_budget_by_id(sel_id)
+            if b.id.len() > 0 {
+                var dlg : BudgetDialogWindow = BudgetDialogWindow.create(
+                    self.desk,
+                    self.wallet,
+                    self.i18n,
+                    false,
+                    b
+                )
+                self.desk.add_window(dlg.win)
+                self.desk.bring_to_front(dlg.win)
+            }
+        }
+    }
+
+    fn trigger_delete() var {
+        if not self.has_context { return }
+        var sel_id : string = self.table.get_selected_tag()
+        if sel_id.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.items.len() {
+            sel_id = self.items[self.table.selected_index].id
+        }
+        if sel_id.len() > 0 {
+            var b : Budget = self.wallet.get_budget_by_id(sel_id)
+            var cat_name : string = sel_id
+            var cat : Category = self.wallet.get_category_by_id(b.category_id)
+            if cat.name.len() > 0 { cat_name = cat.name }
+            var base_curr : string = "EUR"
+            if self.wallet.metadata.base_currency.len() > 0 {
+                base_curr = self.wallet.metadata.base_currency
+            }
+            var confirm_dlg : ConfirmDeleteBudgetDialogWindow = ConfirmDeleteBudgetDialogWindow.create(
+                self.desk,
+                self.wallet,
+                self.i18n,
+                b.id,
+                cat_name + " (" + self.i18n.format_currency(b.amount_limit, base_curr) + ")"
+            )
+            self.desk.add_window(confirm_dlg.win)
+            self.desk.bring_to_front(confirm_dlg.win)
+        }
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+
+        if DesktopActions.budgets_changed {
+            DesktopActions.budgets_changed = false
+            if self.has_context {
+                self.load_from_wallet(self.wallet)
+            }
+        }
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var title_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var hotkey_bracket_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+
+        // 1. Fill the background
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 1
+        var max_w : int32 = area.width - 2
+        if max_w <= 0 { return }
+
+        // 2. Title
+        buf.set_string(start_x, area.y, "=== " + self.title + " ===", title_style, max_w)
+
+        // 3. Standard tui.Table
+        var table_rect : tui.Rect = tui.Rect(start_x, area.y + 2, max_w, area.height - 4)
+        if table_rect.height > 0 and table_rect.width > 0 {
+            self.table.render(table_rect, buf)
+        }
+
+        // 4. Command bar, adapted to the width
+        if area.height >= 3 {
+            var cmd_y : int32 = area.y + area.height - 1
+            var end_x : int32 = area.x + area.width - 1
+            var cur_c : int32 = start_x
+
+            // [+] New
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[+]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_n : string = " New  "
+                if self.has_context { lbl_n = " " + self.i18n.t("cmd.new") + "  " }
+                if max_w < 50 { lbl_n = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_n, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_n.len()
+            }
+
+            // [M] Edit
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[M]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_m : string = " Edit  "
+                if self.has_context { lbl_m = " " + self.i18n.t("cmd.edit") + "  " }
+                if max_w < 50 { lbl_m = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_m, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_m.len()
+            }
+
+            // [Del] Delete
+            var k_del : string = "[Del]"
+            if self.has_context { k_del = self.i18n.t("cmd.key_del") }
+            if cur_c + k_del.len() <= end_x {
+                buf.set_string(cur_c, cmd_y, k_del, hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + k_del.len()
+                var lbl_del : string = " Delete  "
+                if self.has_context { lbl_del = " " + self.i18n.t("cmd.delete") + "  " }
+                if max_w < 50 { lbl_del = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_del, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_del.len()
+            }
+        }
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if (ev.key == term.Key.CHAR and (ev.ch == '+' or ev.ch == 'n' or ev.ch == 'N')) or ev.key == term.Key.INSERT {
+                self.open_new_dialog()
+                return true
+            } else if ev.ch == 'm' or ev.ch == 'M' {
+                self.open_edit_dialog()
+                return true
+            } else if ev.key == term.Key.DELETE or (ev.key == term.Key.CHAR and (ev.ch == 's' or ev.ch == 'S')) {
+                self.trigger_delete()
+                return true
+            } else if ev.key == term.Key.ENTER {
+                self.open_edit_dialog()
+                return true
+            }
+        }
+
+        if self.table.handle_event(ev) {
+            if self.table.is_activated {
+                self.table.is_activated = false
+                self.open_edit_dialog()
+            }
+            self.is_dirty = true
+            return true
+        }
+
+        return false
+    }
+}
+
+class BudgetsWindow {
+    var win : tui.Window
+    var view : BudgetsView
+
+    fn init() var {
+        self.win = tui.Window("", tui.Rect(3, 2, 88, 18))
+        self.view = BudgetsView()
+        self.win.set_content(cast<tui.Widget>(self.view))
+    }
+
+    fn set_context(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n) var {
+        self.view.desk = desk
+        self.view.wallet = wallet
+        self.view.i18n = i18n
+        self.view.has_context = true
+    }
+
+    fn load_from_wallet(wallet : WalletDocument) var {
+        self.view.load_from_wallet(wallet)
+    }
+
+    fn update_text(i18n : I18n) var {
+        self.view.i18n = i18n
+        self.win.title = i18n.t("win.budgets.title")
+        self.view.title = i18n.t("win.budgets.title")
+        self.view.update_headers(i18n)
+        if self.view.has_context {
+            self.view.load_from_wallet(self.view.wallet)
+        }
+        self.view.is_dirty = true
+    }
+
+    static fn create(i18n : I18n) -> BudgetsWindow {
+        var w : BudgetsWindow = BudgetsWindow()
+        w.update_text(i18n)
+        return w
+    }
+}

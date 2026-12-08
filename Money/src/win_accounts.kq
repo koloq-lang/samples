@@ -1,0 +1,405 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Bank accounts window (interactive MDI component)
+// ===========================================================================
+
+program money
+
+import tui
+import term
+
+class AccountItem {
+    var id : string
+    var name : string
+    var kind_str : string
+    var currency : string
+    var balance : string
+    var is_negative : bool
+
+    fn init(id : string, name : string, kind_str : string, currency : string, balance : string, is_negative : bool) var {
+        self.id = id
+        self.name = name
+        self.kind_str = kind_str
+        self.currency = currency
+        self.balance = balance
+        self.is_negative = is_negative
+    }
+}
+
+/#
+Interactive component listing the bank accounts.
+Built on the standard tui.Table widget for scrolling, the dynamic
+scrollbar, keyboard navigation and selecting / opening an account.
+#/
+class AccountsView extends tui.Widget {
+    var table : tui.Table
+    var accounts : array<AccountItem, 0>
+    var title : string
+    var total_amount : string
+    var command_text : string
+    var desk : tui.Desktop
+    var wallet : WalletDocument
+    var i18n : I18n
+    var has_context : bool
+
+    fn init() var {
+        super.init(true)
+        self.has_context = false
+        self.title = "Bank Accounts"
+        self.total_amount = "20 164.50 €"
+        self.command_text = "Commands: [+] New  [M] Edit  [Del] Delete  [Enter] Open"
+
+        var headers : array<string, 0> = ["Account", "Type", "Currency", "Balance"]
+        var widths : array<tui.Constraint, 0> = [
+            tui.Constraint.fill(1),
+            tui.Constraint.fixed(16),
+            tui.Constraint.fixed(8),
+            tui.Constraint.fixed(18)
+        ]
+
+        self.table = tui.Table(headers, widths)
+        self.table.set_column_alignment(0, tui.Alignment.LEFT)
+        self.table.set_column_alignment(1, tui.Alignment.LEFT)
+        self.table.set_column_alignment(2, tui.Alignment.CENTER)
+        self.table.set_column_alignment(3, tui.Alignment.RIGHT)
+        self.table.set_column_separator("│")
+
+        // Selected row style (bright blue, bold white text)
+        var sel_bg : tui.Color = tui.Color.blue()
+        var sel_st : tui.Style = tui.Style(tui.Color.white(), sel_bg).bold()
+        self.table.set_selected_style(sel_st)
+        self.table.set_sort(0, true) // Default sort: account name, ascending
+    }
+
+    fn get_kind_label(kind : string) -> string {
+        if not self.has_context {
+            if kind == "SAVINGS" { return "Savings" }
+            if kind == "INVESTMENT" { return "Investment" }
+            if kind == "CREDIT_CARD" { return "Credit Card" }
+            if kind == "CASH" { return "Cash" }
+            return "Checking"
+        }
+        if kind == "SAVINGS" { return self.i18n.t("acc.type.savings") }
+        if kind == "INVESTMENT" { return self.i18n.t("acc.type.investment") }
+        if kind == "CREDIT_CARD" { return self.i18n.t("acc.type.credit_card") }
+        if kind == "CASH" { return self.i18n.t("acc.type.cash") }
+        return self.i18n.t("acc.type.checking")
+    }
+
+    fn load_from_wallet(wallet : WalletDocument) var {
+        self.wallet = wallet
+        var saved_idx : int32 = self.table.selected_index
+        self.accounts = []
+        var total_val : float64 = 0.0
+        var i : int32 = 0
+        while i < wallet.accounts.len() {
+            var acc : Account = wallet.accounts[i]
+            var bal_val : float64 = wallet.compute_account_balance(acc.id)
+            if acc.currency == "EUR" {
+                total_val = total_val + bal_val
+            }
+            var bal_str : string = self.i18n.format_currency(bal_val, acc.currency)
+            var k_str : string = self.get_kind_label(acc.kind)
+            self.accounts.append(AccountItem(acc.id, acc.name, k_str, acc.currency, bal_str, bal_val < 0.0))
+            i = i + 1
+        }
+
+        self.total_amount = self.i18n.format_currency(total_val, "EUR")
+
+        self.table.clear()
+        i = 0
+        while i < self.accounts.len() {
+            var a_item : AccountItem = self.accounts[i]
+            var row : array<string, 0> = [a_item.name, a_item.kind_str, a_item.currency, a_item.balance]
+            self.table.add_row_with_tag(row, a_item.id)
+            i = i + 1
+        }
+
+        if saved_idx >= 0 and saved_idx < self.accounts.len() {
+            self.table.selected_index = saved_idx
+        } else if self.accounts.len() > 0 {
+            self.table.selected_index = 0
+        }
+        self.is_dirty = true
+    }
+
+    fn get_selected_account_item() -> AccountItem {
+        var sel_tag : string = self.table.get_selected_tag()
+        if sel_tag.len() > 0 {
+            var i : int32 = 0
+            while i < self.accounts.len() {
+                if self.accounts[i].id == sel_tag {
+                    return self.accounts[i]
+                }
+                i = i + 1
+            }
+        }
+        var sel_idx : int32 = self.table.selected_index
+        if sel_idx >= 0 and sel_idx < self.accounts.len() {
+            return self.accounts[sel_idx]
+        }
+        return AccountItem("", "", "", "", "", false)
+    }
+
+    fn open_selected_account() var {
+        var acc : AccountItem = self.get_selected_account_item()
+        if acc.id.len() > 0 {
+            DesktopActions.selected_account_id = acc.id
+            DesktopActions.selected_account_name = acc.name
+            DesktopActions.selected_account_currency = acc.currency
+            DesktopActions.open_ledger_requested = true
+        }
+    }
+
+    fn open_new_dialog() var {
+        if not self.has_context { return }
+        var dlg : AccountDialogWindow = AccountDialogWindow.create(
+            self.desk,
+            self.wallet,
+            self.i18n,
+            true,
+            Account("", "", "CHECKING", "EUR", "💳", "blue", "", 0.0, "2026-10-10")
+        )
+        self.desk.add_window(dlg.win)
+        self.desk.bring_to_front(dlg.win)
+    }
+
+    fn open_edit_dialog() var {
+        if not self.has_context { return }
+        var item : AccountItem = self.get_selected_account_item()
+        if item.id.len() > 0 {
+            var acc : Account = self.wallet.get_account_by_id(item.id)
+            var dlg : AccountDialogWindow = AccountDialogWindow.create(
+                self.desk,
+                self.wallet,
+                self.i18n,
+                false,
+                acc
+            )
+            self.desk.add_window(dlg.win)
+            self.desk.bring_to_front(dlg.win)
+        }
+    }
+
+    fn trigger_delete() var {
+        if not self.has_context { return }
+        var item : AccountItem = self.get_selected_account_item()
+        if item.id.len() > 0 {
+            if self.wallet.is_account_used(item.id) {
+                var alert : MessageDialogWindow = MessageDialogWindow.create(
+                    self.desk,
+                    self.i18n.t("dialog.error.title"),
+                    self.i18n.t("dialog.error.acc_in_use")
+                )
+                self.desk.add_window(alert.win)
+                self.desk.bring_to_front(alert.win)
+                return
+            }
+            var confirm_dlg : ConfirmDeleteAccountDialogWindow = ConfirmDeleteAccountDialogWindow.create(
+                self.desk,
+                self.wallet,
+                self.i18n,
+                item.id,
+                item.name
+            )
+            self.desk.add_window(confirm_dlg.win)
+            self.desk.bring_to_front(confirm_dlg.win)
+        }
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+
+        if DesktopActions.accounts_changed {
+            DesktopActions.accounts_changed = false
+            if self.has_context {
+                self.load_from_wallet(self.wallet)
+            }
+        }
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var title_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var total_style : tui.Style = tui.Style(tui.Color.indexed(18), bg_col).bold()
+        var total_val_style : tui.Style = tui.Style(tui.Color.indexed(28), bg_col).bold()
+        var hotkey_bracket_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+
+        // 1. Fill the background
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 1
+        var max_w : int32 = area.width - 2
+        if max_w <= 0 { return }
+
+        // 2. Title
+        buf.set_string(start_x, area.y, "=== " + self.title + " ===", title_style, max_w)
+
+        // 3. Standard tui.Table
+        var table_rect : tui.Rect = tui.Rect(start_x, area.y + 2, max_w, area.height - 5)
+        if table_rect.height > 0 and table_rect.width > 0 {
+            self.table.render(table_rect, buf)
+        }
+
+        // 4. Financial summary line (total balance)
+        if area.height >= 4 {
+            var total_y : int32 = area.y + area.height - 2
+            var total_lbl : string = "Total Available Balance: "
+            if self.has_context { total_lbl = self.i18n.t("acc.total_available") }
+            if max_w >= 40 {
+                buf.set_string(start_x, total_y, total_lbl, total_style, max_w)
+                var offset : int32 = total_lbl.len()
+                if offset < max_w {
+                    buf.set_string(start_x + offset, total_y, self.total_amount, total_val_style, max_w - offset)
+                }
+            } else {
+                var short_tot : string = "Total: "
+                if self.has_context { short_tot = self.i18n.t("acc.total") }
+                buf.set_string(start_x, total_y, short_tot + self.total_amount, total_val_style, max_w)
+            }
+        }
+
+        // 5. Command bar, adapted to the width
+        if area.height >= 3 {
+            var cmd_y : int32 = area.y + area.height - 1
+            var end_x : int32 = area.x + area.width - 1
+            var cur_c : int32 = start_x
+
+            // "Commands:" prefix when there is room
+            if max_w >= 50 {
+                var cmd_pref : string = "Commands: "
+                if self.has_context { cmd_pref = self.i18n.t("cmd.commands") }
+                buf.set_string(cur_c, cmd_y, cmd_pref, default_style, end_x - cur_c)
+                cur_c = cur_c + cmd_pref.len()
+            }
+
+            // [+] New
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[+]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_n : string = " New  "
+                if self.has_context { lbl_n = " " + self.i18n.t("cmd.new") + "  " }
+                if max_w < 44 { lbl_n = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_n, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_n.len()
+            }
+
+            // [M] Edit
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[M]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_m : string = " Edit  "
+                if self.has_context { lbl_m = " " + self.i18n.t("cmd.edit") + "  " }
+                if max_w < 44 { lbl_m = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_m, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_m.len()
+            }
+
+            // [Del] Delete
+            var k_del : string = "[Del]"
+            if self.has_context { k_del = self.i18n.t("cmd.key_del") }
+            if cur_c + k_del.len() <= end_x {
+                buf.set_string(cur_c, cmd_y, k_del, hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + k_del.len()
+                var lbl_s : string = " Delete  "
+                if self.has_context { lbl_s = " " + self.i18n.t("cmd.delete") + "  " }
+                if max_w < 44 { lbl_s = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_s, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_s.len()
+            }
+
+            // [Enter] Open
+            if cur_c + 7 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[Enter]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 7
+                var lbl_o : string = " Open"
+                if self.has_context { lbl_o = " " + self.i18n.t("cmd.open") }
+                if cur_c + lbl_o.len() <= end_x {
+                    buf.set_string(cur_c, cmd_y, lbl_o, default_style, end_x - cur_c)
+                }
+            }
+        }
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.ENTER {
+                self.open_selected_account()
+                return true
+            } else if (ev.key == term.Key.CHAR and (ev.ch == '+' or ev.ch == 'n' or ev.ch == 'N' or ev.ch == 'a' or ev.ch == 'A')) or ev.key == term.Key.INSERT {
+                self.open_new_dialog()
+                return true
+            } else if ev.ch == 'm' or ev.ch == 'M' {
+                self.open_edit_dialog()
+                return true
+            } else if ev.key == term.Key.DELETE or (ev.key == term.Key.CHAR and (ev.ch == 's' or ev.ch == 'S')) {
+                self.trigger_delete()
+                return true
+            }
+        }
+
+        if self.table.handle_event(ev) {
+            if self.table.is_activated {
+                self.table.is_activated = false
+                self.open_selected_account()
+            }
+            self.is_dirty = true
+            return true
+        }
+
+        return false
+    }
+
+    fn update_headers(i18n : I18n) var {
+        var headers : array<string, 0> = [
+            i18n.t("th.account"),
+            i18n.t("th.type"),
+            i18n.t("th.currency"),
+            i18n.t("th.balance")
+        ]
+        self.table.set_headers(headers)
+        self.is_dirty = true
+    }
+}
+
+/#
+MDI window of the bank accounts (86x18) with interactive navigation.
+#/
+class AccountsWindow {
+    var win : tui.Window
+    var view : AccountsView
+
+    fn init() var {
+        self.win = tui.Window("", tui.Rect(2, 2, 86, 18))
+        self.view = AccountsView()
+        self.win.set_content(cast<tui.Widget>(self.view))
+    }
+
+    fn set_context(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n) var {
+        self.view.desk = desk
+        self.view.wallet = wallet
+        self.view.i18n = i18n
+        self.view.has_context = true
+    }
+
+    fn load_from_wallet(wallet : WalletDocument) var {
+        self.view.load_from_wallet(wallet)
+    }
+
+    fn update_text(i18n : I18n) var {
+        self.view.i18n = i18n
+        self.win.title = i18n.t("win.accounts.title")
+        self.view.title = i18n.t("win.accounts.title")
+        self.view.update_headers(i18n)
+        if self.view.has_context {
+            self.view.load_from_wallet(self.view.wallet)
+        }
+        self.view.is_dirty = true
+    }
+
+    static fn create(i18n : I18n) -> AccountsWindow {
+        var w : AccountsWindow = AccountsWindow()
+        w.update_text(i18n)
+        return w
+    }
+}

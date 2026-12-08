@@ -1,0 +1,593 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Vault - SQLite Storage Layer & Access Control
+// ===========================================================================
+
+module vault
+
+import db
+import fs
+import convert
+import encoding.codecs
+
+export class VaultInitConfig {
+    var salt_hex              : string
+    var auth_check_hex        : string
+    var cipher_algo           : string
+    var argon2_time_cost      : int32
+    var argon2_memory_kib     : int32
+    var argon2_parallelism    : int32
+    var public_key_hex        : string
+    var enc_privkey_nonce_hex : string
+    var enc_privkey_ct_hex    : string
+
+    fn init(salt_hex : string, auth_check_hex : string, cipher_algo : string, argon2_time_cost : int32, argon2_memory_kib : int32, argon2_parallelism : int32, public_key_hex : string, enc_privkey_nonce_hex : string, enc_privkey_ct_hex : string) {
+        self.salt_hex = salt_hex
+        self.auth_check_hex = auth_check_hex
+        self.cipher_algo = cipher_algo
+        self.argon2_time_cost = argon2_time_cost
+        self.argon2_memory_kib = argon2_memory_kib
+        self.argon2_parallelism = argon2_parallelism
+        self.public_key_hex = public_key_hex
+        self.enc_privkey_nonce_hex = enc_privkey_nonce_hex
+        self.enc_privkey_ct_hex = enc_privkey_ct_hex
+    }
+}
+
+export class VerifyResult {
+    var ok                 : bool
+    var data_key           : array<uint8, 0>
+    var cipher_algo        : string
+    var signing_pubkey_hex : string
+    var signing_privkey    : array<uint8, 0>
+    var error_message      : string
+
+    fn init(ok : bool, data_key : array<uint8, 0>, cipher_algo : string, signing_pubkey_hex : string, signing_privkey : array<uint8, 0>, error_message : string) {
+        self.ok = ok
+        self.data_key = data_key
+        self.cipher_algo = cipher_algo
+        self.signing_pubkey_hex = signing_pubkey_hex
+        self.signing_privkey = signing_privkey
+        self.error_message = error_message
+    }
+}
+
+export class RawEntryRecord {
+    var id                : string
+    var folder_id         : string
+    var title             : string
+    var secret_type       : string
+    var nonce             : array<uint8, 0>
+    var encrypted_payload : array<uint8, 0>
+    var favorite          : bool
+    var created_at        : string
+    var updated_at        : string
+
+    fn init(id : string, folder_id : string, title : string, secret_type : string, nonce : array<uint8, 0>, encrypted_payload : array<uint8, 0>, favorite : bool, created_at : string, updated_at : string) {
+        self.id = id
+        self.folder_id = folder_id
+        self.title = title
+        self.secret_type = secret_type
+        self.nonce = nonce
+        self.encrypted_payload = encrypted_payload
+        self.favorite = favorite
+        self.created_at = created_at
+        self.updated_at = updated_at
+    }
+}
+
+export class RawEntrySummary {
+    var id          : string
+    var folder_id   : string
+    var title       : string
+    var secret_type : string
+    var favorite    : bool
+    var updated_at  : string
+
+    fn init(id : string, folder_id : string, title : string, secret_type : string, favorite : bool, updated_at : string) {
+        self.id = id
+        self.folder_id = folder_id
+        self.title = title
+        self.secret_type = secret_type
+        self.favorite = favorite
+        self.updated_at = updated_at
+    }
+}
+
+export class RawHistoryRecord {
+    var id                 : string
+    var entry_id           : string
+    var nonce              : array<uint8, 0>
+    var encrypted_password : array<uint8, 0>
+    var archived_at        : string
+
+    fn init(id : string, entry_id : string, nonce : array<uint8, 0>, encrypted_password : array<uint8, 0>, archived_at : string) {
+        self.id = id
+        self.entry_id = entry_id
+        self.nonce = nonce
+        self.encrypted_password = encrypted_password
+        self.archived_at = archived_at
+    }
+}
+
+export class VaultStorage {
+    var conn    : db.Connection
+    var is_open : bool
+
+    fn init(conn : db.Connection) {
+        self.conn = conn
+        self.is_open = true
+    }
+
+    static fn open(db_path : string) -> VaultStorage {
+        var conn : db.Connection = db.open("sqlite", db_path)
+        var s : VaultStorage = VaultStorage(conn)
+        _ = s.init_schema()
+        return s
+    }
+
+    fn init_schema() var -> bool {
+        if not self.is_open { return false }
+        try {
+            _ = self.conn.exec("CREATE TABLE IF NOT EXISTS vault_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", [])
+            _ = self.conn.exec("CREATE TABLE IF NOT EXISTS folders (id TEXT PRIMARY KEY, parent_id TEXT, name TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)", [])
+            _ = self.conn.exec("CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, folder_id TEXT, title TEXT NOT NULL, secret_type TEXT NOT NULL, nonce BLOB NOT NULL, encrypted_payload BLOB NOT NULL, favorite INTEGER DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)", [])
+            _ = self.conn.exec("CREATE TABLE IF NOT EXISTS password_history (id TEXT PRIMARY KEY, entry_id TEXT NOT NULL, nonce BLOB NOT NULL, encrypted_password BLOB NOT NULL, archived_at TEXT NOT NULL)", [])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    fn set_meta(k : string, v : string) var -> bool {
+        if not self.is_open { return false }
+        try {
+            _ = self.conn.exec("INSERT OR REPLACE INTO vault_meta (key, value) VALUES (?, ?)", [db.string_val(k), db.string_val(v)])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    fn get_meta(k : string) var -> string {
+        if not self.is_open { return "" }
+        var out_val : string = ""
+        try {
+            var rows : db.Rows = self.conn.query("SELECT value FROM vault_meta WHERE key = ?", [db.string_val(k)])
+            if rows.next() {
+                out_val = rows.get_string("value")
+            }
+            rows.close()
+        } catch {}
+        return out_val
+    }
+
+    fn has_meta(k : string) var -> bool {
+        var v : string = self.get_meta(k)
+        return v.len() > 0
+    }
+
+    fn is_initialized() var -> bool {
+        return self.has_meta("salt") and self.has_meta("auth_check")
+    }
+
+    fn save_vault_init(cfg : VaultInitConfig) var -> bool {
+        if not self.is_open { return false }
+        if not self.set_meta("salt", cfg.salt_hex) { return false }
+        if not self.set_meta("auth_check", cfg.auth_check_hex) { return false }
+        if not self.set_meta("cipher", cfg.cipher_algo) { return false }
+        if not self.set_meta("argon2_time_cost", "{cfg.argon2_time_cost}") { return false }
+        if not self.set_meta("argon2_memory_kib", "{cfg.argon2_memory_kib}") { return false }
+        if not self.set_meta("argon2_parallelism", "{cfg.argon2_parallelism}") { return false }
+        if not self.set_meta("signing_pubkey", cfg.public_key_hex) { return false }
+        if not self.set_meta("enc_privkey_nonce", cfg.enc_privkey_nonce_hex) { return false }
+        if not self.set_meta("enc_privkey_ct", cfg.enc_privkey_ct_hex) { return false }
+        return true
+    }
+
+    fn verify_master_password(password : string) var -> VerifyResult {
+        if not self.is_initialized() {
+            return VerifyResult(false, [], "", "", [], "Vault is not initialized")
+        }
+
+        var salt_hex : string = self.get_meta("salt")
+        var expected_auth_hex : string = self.get_meta("auth_check")
+        var cipher_algo : string = self.get_meta("cipher")
+        if cipher_algo.len() == 0 {
+            cipher_algo = "aes"
+        }
+
+        var time_cost : int32 = 2
+        var mem_kib : int32 = 16384
+        var parallelism : int32 = 1
+
+        var raw_tc : string = self.get_meta("argon2_time_cost")
+        if raw_tc.len() > 0 {
+            try { time_cost = raw_tc.parse_int32() } catch {}
+        }
+        var raw_mem : string = self.get_meta("argon2_memory_kib")
+        if raw_mem.len() > 0 {
+            try { mem_kib = raw_mem.parse_int32() } catch {}
+        }
+        var raw_par : string = self.get_meta("argon2_parallelism")
+        if raw_par.len() > 0 {
+            try { parallelism = raw_par.parse_int32() } catch {}
+        }
+
+        var salt : array<uint8, 0> = encoding.codecs.hex_decode(salt_hex)
+        var expected_auth : array<uint8, 0> = encoding.codecs.hex_decode(expected_auth_hex)
+
+        // Argon2id derivation
+        var master_key : array<uint8, 0> = CryptoEngine.derive_master_key(password, salt, time_cost, mem_kib, parallelism)
+        var keys : VaultKeys = CryptoEngine.derive_vault_keys(master_key, salt)
+
+        if not CryptoEngine.constant_time_equals(keys.auth_token, expected_auth) {
+            return VerifyResult(false, [], "", "", [], "Incorrect master password")
+        }
+
+        // Decrypt Ed25519 signature private key
+        var pubkey_hex : string = self.get_meta("signing_pubkey")
+        var priv_nonce_hex : string = self.get_meta("enc_privkey_nonce")
+        var priv_ct_hex : string = self.get_meta("enc_privkey_ct")
+        var privkey : array<uint8, 0> = []
+
+        if priv_nonce_hex.len() > 0 and priv_ct_hex.len() > 0 {
+            try {
+                var p_nonce : array<uint8, 0> = encoding.codecs.hex_decode(priv_nonce_hex)
+                var p_ct : array<uint8, 0> = encoding.codecs.hex_decode(priv_ct_hex)
+                var use_chacha : bool = (cipher_algo == "chacha")
+                var raw_priv : string = CryptoEngine.open_secret(keys.data_key, p_nonce, p_ct, "vault.signing_key", use_chacha)
+                privkey = encoding.codecs.hex_decode(raw_priv)
+            } catch {}
+        }
+
+        return VerifyResult(true, keys.data_key, cipher_algo, pubkey_hex, privkey, "")
+    }
+
+    fn insert_entry(id : string, folder_id : string, title : string, secret_type : string, nonce : array<uint8, 0>, ct : array<uint8, 0>, favorite : bool, created_at : string, updated_at : string) var -> bool {
+        if not self.is_open { return false }
+        try {
+            var fav_int : int64 = 0
+            if favorite { fav_int = 1 }
+            _ = self.conn.exec(
+                "INSERT INTO entries (id, folder_id, title, secret_type, nonce, encrypted_payload, favorite, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    db.string_val(id),
+                    db.string_val(folder_id),
+                    db.string_val(title),
+                    db.string_val(secret_type),
+                    db.bytes_val(nonce),
+                    db.bytes_val(ct),
+                    db.int_val(fav_int),
+                    db.string_val(created_at),
+                    db.string_val(updated_at)
+                ]
+            )
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    fn update_entry(id : string, folder_id : string, title : string, secret_type : string, nonce : array<uint8, 0>, ct : array<uint8, 0>, favorite : bool, updated_at : string) var -> bool {
+        if not self.is_open { return false }
+        try {
+            var fav_int : int64 = 0
+            if favorite { fav_int = 1 }
+            _ = self.conn.exec(
+                "UPDATE entries SET folder_id = ?, title = ?, secret_type = ?, nonce = ?, encrypted_payload = ?, favorite = ?, updated_at = ? WHERE id = ?",
+                [
+                    db.string_val(folder_id),
+                    db.string_val(title),
+                    db.string_val(secret_type),
+                    db.bytes_val(nonce),
+                    db.bytes_val(ct),
+                    db.int_val(fav_int),
+                    db.string_val(updated_at),
+                    db.string_val(id)
+                ]
+            )
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    fn get_entry(id : string) var -> RawEntryRecord {
+        if not self.is_open {
+            return RawEntryRecord("", "", "", "", [], [], false, "", "")
+        }
+        var rec : RawEntryRecord = RawEntryRecord("", "", "", "", [], [], false, "", "")
+        try {
+            var rows : db.Rows = self.conn.query(
+                "SELECT id, folder_id, title, secret_type, nonce, encrypted_payload, favorite, created_at, updated_at FROM entries WHERE id = ?",
+                [db.string_val(id)]
+            )
+            if rows.next() {
+                var is_fav : bool = (rows.get_int("favorite") == 1)
+                rec = RawEntryRecord(
+                    rows.get_string("id"),
+                    rows.get_string("folder_id"),
+                    rows.get_string("title"),
+                    rows.get_string("secret_type"),
+                    rows.get_bytes("nonce"),
+                    rows.get_bytes("encrypted_payload"),
+                    is_fav,
+                    rows.get_string("created_at"),
+                    rows.get_string("updated_at")
+                )
+            }
+            rows.close()
+        } catch {}
+        return rec
+    }
+
+    fn get_entry_by_title_or_id(id_or_title : string) var -> RawEntryRecord {
+        var rec : RawEntryRecord = self.get_entry(id_or_title)
+        if rec.id.len() > 0 {
+            return rec
+        }
+        try {
+            var rows : db.Rows = self.conn.query(
+                "SELECT id, folder_id, title, secret_type, nonce, encrypted_payload, favorite, created_at, updated_at FROM entries WHERE title = ? LIMIT 1",
+                [db.string_val(id_or_title)]
+            )
+            if rows.next() {
+                var is_fav : bool = (rows.get_int("favorite") == 1)
+                rec = RawEntryRecord(
+                    rows.get_string("id"),
+                    rows.get_string("folder_id"),
+                    rows.get_string("title"),
+                    rows.get_string("secret_type"),
+                    rows.get_bytes("nonce"),
+                    rows.get_bytes("encrypted_payload"),
+                    is_fav,
+                    rows.get_string("created_at"),
+                    rows.get_string("updated_at")
+                )
+            }
+            rows.close()
+        } catch {}
+        return rec
+    }
+
+    fn count_entries() var -> int64 {
+        if not self.is_open { return 0 }
+        var cnt : int64 = 0
+        try {
+            var rows : db.Rows = self.conn.query("SELECT COUNT(*) as c FROM entries", [])
+            if rows.next() {
+                cnt = rows.get_int("c")
+            }
+            rows.close()
+        } catch {}
+        return cnt
+    }
+
+    fn list_entries(folder_id_filter : string, search_query : string) var -> array<RawEntrySummary, 0> {
+        var out : array<RawEntrySummary, 0> = []
+        if not self.is_open { return out }
+
+        try {
+            var sql : string = "SELECT id, folder_id, title, secret_type, favorite, updated_at FROM entries"
+            var params : array<db.Value, 0> = []
+
+            var has_where : bool = false
+            if folder_id_filter.len() > 0 {
+                sql = sql + " WHERE folder_id = ?"
+                params.append(db.string_val(folder_id_filter))
+                has_where = true
+            }
+
+            if search_query.len() > 0 {
+                if has_where {
+                    sql = sql + " AND title LIKE ?"
+                } else {
+                    sql = sql + " WHERE title LIKE ?"
+                    has_where = true
+                }
+                params.append(db.string_val("%" + search_query + "%"))
+            }
+
+            sql = sql + " ORDER BY favorite DESC, title ASC"
+
+            var rows : db.Rows = self.conn.query(sql, params)
+            while rows.next() {
+                var is_fav : bool = (rows.get_int("favorite") == 1)
+                out.append(RawEntrySummary(
+                    rows.get_string("id"),
+                    rows.get_string("folder_id"),
+                    rows.get_string("title"),
+                    rows.get_string("secret_type"),
+                    is_fav,
+                    rows.get_string("updated_at")
+                ))
+            }
+            rows.close()
+        } catch {}
+
+        return out
+    }
+
+    fn delete_entry(id : string) var -> bool {
+        if not self.is_open { return false }
+        try {
+            _ = self.conn.exec("DELETE FROM password_history WHERE entry_id = ?", [db.string_val(id)])
+            _ = self.conn.exec("DELETE FROM entries WHERE id = ?", [db.string_val(id)])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    fn archive_password(id : string, entry_id : string, nonce : array<uint8, 0>, encrypted_password : array<uint8, 0>, archived_at : string) var -> bool {
+        if not self.is_open { return false }
+        try {
+            _ = self.conn.exec(
+                "INSERT INTO password_history (id, entry_id, nonce, encrypted_password, archived_at) VALUES (?, ?, ?, ?, ?)",
+                [
+                    db.string_val(id),
+                    db.string_val(entry_id),
+                    db.bytes_val(nonce),
+                    db.bytes_val(encrypted_password),
+                    db.string_val(archived_at)
+                ]
+            )
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    fn get_password_history(entry_id : string) var -> array<RawHistoryRecord, 0> {
+        var out : array<RawHistoryRecord, 0> = []
+        if not self.is_open { return out }
+        try {
+            var rows : db.Rows = self.conn.query(
+                "SELECT id, entry_id, nonce, encrypted_password, archived_at FROM password_history WHERE entry_id = ? ORDER BY archived_at DESC",
+                [db.string_val(entry_id)]
+            )
+            while rows.next() {
+                out.append(RawHistoryRecord(
+                    rows.get_string("id"),
+                    rows.get_string("entry_id"),
+                    rows.get_bytes("nonce"),
+                    rows.get_bytes("encrypted_password"),
+                    rows.get_string("archived_at")
+                ))
+            }
+            rows.close()
+        } catch {}
+        return out
+    }
+
+    fn delete_password_history(entry_id : string) var -> bool {
+        if not self.is_open { return false }
+        try {
+            _ = self.conn.exec("DELETE FROM password_history WHERE entry_id = ?", [db.string_val(entry_id)])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    fn insert_folder(id : string, parent_id : string, name : string, created_at : string, updated_at : string) var -> bool {
+        if not self.is_open { return false }
+        try {
+            _ = self.conn.exec(
+                "INSERT INTO folders (id, parent_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                [
+                    db.string_val(id),
+                    db.string_val(parent_id),
+                    db.string_val(name),
+                    db.string_val(created_at),
+                    db.string_val(updated_at)
+                ]
+            )
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    fn list_folders() var -> array<FolderItem, 0> {
+        var out : array<FolderItem, 0> = []
+        if not self.is_open { return out }
+        try {
+            var rows : db.Rows = self.conn.query("SELECT id, parent_id, name, created_at, updated_at FROM folders ORDER BY name ASC", [])
+            while rows.next() {
+                out.append(FolderItem(
+                    rows.get_string("id"),
+                    rows.get_string("parent_id"),
+                    rows.get_string("name"),
+                    rows.get_string("created_at"),
+                    rows.get_string("updated_at")
+                ))
+            }
+            rows.close()
+        } catch {}
+        return out
+    }
+
+    fn get_folder_by_name_or_id(id_or_name : string) var -> FolderItem {
+        var item : FolderItem = FolderItem("", "", "", "", "")
+        if not self.is_open { return item }
+        try {
+            var rows : db.Rows = self.conn.query(
+                "SELECT id, parent_id, name, created_at, updated_at FROM folders WHERE id = ? OR name = ? LIMIT 1",
+                [db.string_val(id_or_name), db.string_val(id_or_name)]
+            )
+            if rows.next() {
+                item = FolderItem(
+                    rows.get_string("id"),
+                    rows.get_string("parent_id"),
+                    rows.get_string("name"),
+                    rows.get_string("created_at"),
+                    rows.get_string("updated_at")
+                )
+            }
+            rows.close()
+        } catch {}
+        return item
+    }
+
+    fn delete_folder(id : string) var -> bool {
+        if not self.is_open { return false }
+        try {
+            _ = self.conn.exec("DELETE FROM folders WHERE id = ?", [db.string_val(id)])
+            _ = self.conn.exec("UPDATE entries SET folder_id = '' WHERE folder_id = ?", [db.string_val(id)])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    fn toggle_favorite(id : string) var -> bool {
+        if not self.is_open { return false }
+        try {
+            var rec : RawEntryRecord = self.get_entry(id)
+            if rec.id.len() == 0 { return false }
+            var new_fav : int64 = 1
+            if rec.favorite { new_fav = 0 }
+            _ = self.conn.exec("UPDATE entries SET favorite = ? WHERE id = ?", [db.int_val(new_fav), db.string_val(id)])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    fn list_all_entries() var -> array<RawEntryRecord, 0> {
+        var out : array<RawEntryRecord, 0> = []
+        if not self.is_open { return out }
+        try {
+            var rows : db.Rows = self.conn.query(
+                "SELECT id, folder_id, title, secret_type, nonce, encrypted_payload, favorite, created_at, updated_at FROM entries ORDER BY title ASC",
+                []
+            )
+            while rows.next() {
+                var is_fav : bool = (rows.get_int("favorite") == 1)
+                out.append(RawEntryRecord(
+                    rows.get_string("id"),
+                    rows.get_string("folder_id"),
+                    rows.get_string("title"),
+                    rows.get_string("secret_type"),
+                    rows.get_bytes("nonce"),
+                    rows.get_bytes("encrypted_payload"),
+                    is_fav,
+                    rows.get_string("created_at"),
+                    rows.get_string("updated_at")
+                ))
+            }
+            rows.close()
+        } catch {}
+        return out
+    }
+
+    fn close() var {
+        if self.is_open {
+            self.conn.close()
+            self.is_open = false
+        }
+    }
+}

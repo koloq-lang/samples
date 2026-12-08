@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Broker - Topic Tree & Wildcard Routing Engine
+// ===========================================================================
+
+module broker
+
+import text
+
+export fn match_topic_pattern(pattern : string, topic : string) -> bool {
+    if pattern == topic {
+        return true
+    }
+    if pattern == "#" {
+        return true
+    }
+
+    var p_parts : array<string, 0> = pattern.split("/")
+    var t_parts : array<string, 0> = topic.split("/")
+
+    var pi : int32 = 0
+    var ti : int32 = 0
+
+    while pi < p_parts.len() and ti < t_parts.len() {
+        var p : string = p_parts[pi]
+        if p == "#" {
+            return true
+        }
+        if p == "+" or p == "*" {
+            pi = pi + 1
+            ti = ti + 1
+        } else if p == t_parts[ti] {
+            pi = pi + 1
+            ti = ti + 1
+        } else {
+            return false
+        }
+    }
+
+    if pi < p_parts.len() and p_parts[pi] == "#" {
+        return true
+    }
+
+    return pi == p_parts.len() and ti == t_parts.len()
+}
+
+export class TopicSubscription {
+    var pattern : string
+    var subscriber_id : string
+
+    fn init(pattern : string, subscriber_id : string) var {
+        self.pattern = pattern
+        self.subscriber_id = subscriber_id
+    }
+}
+
+export class TopicRouter {
+    var subscriptions : array<TopicSubscription, 0>
+
+    fn init() var {
+        self.subscriptions = []
+    }
+
+    fn subscribe(pattern : string, subscriber_id : string) var -> bool {
+        var i : int32 = 0
+        while i < self.subscriptions.len() {
+            var sub : TopicSubscription = self.subscriptions[i]
+            if sub.pattern == pattern and sub.subscriber_id == subscriber_id {
+                return false // Already subscribed
+            }
+            i = i + 1
+        }
+        self.subscriptions.append(TopicSubscription(pattern, subscriber_id))
+        return true
+    }
+
+    fn unsubscribe(pattern : string, subscriber_id : string) var -> bool {
+        var new_list : array<TopicSubscription, 0> = []
+        var removed : bool = false
+        var i : int32 = 0
+        while i < self.subscriptions.len() {
+            var sub : TopicSubscription = self.subscriptions[i]
+            if sub.pattern == pattern and sub.subscriber_id == subscriber_id {
+                removed = true
+            } else {
+                new_list.append(sub)
+            }
+            i = i + 1
+        }
+        self.subscriptions = new_list
+        return removed
+    }
+
+    fn unsubscribe_all(subscriber_id : string) var -> int32 {
+        var new_list : array<TopicSubscription, 0> = []
+        var count : int32 = 0
+        var i : int32 = 0
+        while i < self.subscriptions.len() {
+            var sub : TopicSubscription = self.subscriptions[i]
+            if sub.subscriber_id == subscriber_id {
+                count = count + 1
+            } else {
+                new_list.append(sub)
+            }
+            i = i + 1
+        }
+        self.subscriptions = new_list
+        return count
+    }
+
+    fn match_subscribers(topic : string) -> array<string, 0> {
+        var matched : array<string, 0> = []
+        var i : int32 = 0
+        while i < self.subscriptions.len() {
+            var sub : TopicSubscription = self.subscriptions[i]
+            if match_topic_pattern(sub.pattern, topic) {
+                // Ensure uniqueness
+                var already_in : bool = false
+                var m_idx : int32 = 0
+                while m_idx < matched.len() {
+                    if matched[m_idx] == sub.subscriber_id {
+                        already_in = true
+                        break
+                    }
+                    m_idx = m_idx + 1
+                }
+                if not already_in {
+                    matched.append(sub.subscriber_id)
+                }
+            }
+            i = i + 1
+        }
+        return matched
+    }
+
+    fn subscription_count() -> int32 {
+        return self.subscriptions.len()
+    }
+}

@@ -1,0 +1,195 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Context help and keyboard shortcuts window
+// ===========================================================================
+
+program money
+
+import tui
+import term
+
+class HelpView extends tui.Widget {
+    var desk : tui.Desktop
+    var i18n : I18n
+    var has_context : bool = false
+    var active_title : string = ""
+
+    fn init() var {
+        super.init(true)
+        self.active_title = ""
+    }
+
+    fn set_context(desk : tui.Desktop, i18n : I18n) var {
+        self.desk = desk
+        self.i18n = i18n
+        self.has_context = true
+        self.is_dirty = true
+    }
+
+    fn update_active_title() var {
+        if not self.has_context { return }
+        if self.desk.windows.len() > 1 {
+            var target_idx : int32 = self.desk.windows.len() - 2
+            if target_idx >= 0 {
+                self.active_title = self.desk.windows[target_idx].title
+            }
+        }
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) {
+        if area.width < 20 or area.height < 10 { return }
+
+        // Palette shared with the other Money windows
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_st : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var border_st : tui.Style = tui.Style(tui.Color.indexed(240), bg_col)
+        var title_st : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var sec_st : tui.Style = tui.Style(tui.Color.indexed(18), bg_col).bold()
+        var key_st : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+        var desc_st : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var green_st : tui.Style = tui.Style(tui.Color.indexed(28), bg_col).bold()
+
+        // 1. Fill the background
+        buf.fill(area, ' ', default_st)
+
+        // 2. Header
+        buf.set_string(area.x + 2, area.y + 1, "=== SHORTCUTS & COMMANDS GUIDE ===", title_st)
+
+        // 3. Active context
+        // Window titles are localised: match both the English and the French ones
+        var ctx_name : string = "General / Desktop"
+        var ctx_shortcuts : string = "F10: Menu  |  Tab: Next window  |  Ctrl+Q: Quit"
+
+        if self.active_title.contains("Grand Livre") or self.active_title.contains("Operations") {
+            ctx_name = "Ledger (Transactions)"
+            ctx_shortcuts = "Space: Reconcile [✓]  |  F: Filter  |  +: New  |  M: Edit  |  Del: Delete"
+        } else if self.active_title.contains("Budget") {
+            ctx_name = "Budgets & Envelopes"
+            ctx_shortcuts = "+: New budget  |  M/Enter: Edit  |  Del: Delete"
+        } else if self.active_title.contains("Planifi") or self.active_title.contains("Scheduled") {
+            ctx_name = "Scheduled Transactions"
+            ctx_shortcuts = "I: Post to account  |  +: New schedule  |  Del: Delete"
+        } else if self.active_title.contains("Rapport") or self.active_title.contains("Report") {
+            ctx_name = "Reports & Charts"
+            ctx_shortcuts = "↑/↓: Choose report  |  P: Filter period  |  E: Export (money_report.txt)"
+        } else if self.active_title.contains("Compte") or self.active_title.contains("Account") {
+            ctx_name = "Bank Accounts"
+            ctx_shortcuts = "Enter: Open ledger  |  +: New account  |  Del: Delete"
+        } else if self.active_title.contains("Catégor") or self.active_title.contains("Categor") {
+            ctx_name = "Categories"
+            ctx_shortcuts = "+: New category  |  M/Enter: Edit  |  Del: Delete"
+        }
+
+        buf.set_string(area.x + 2, area.y + 3, "► Active Context: [" + ctx_name + "]", sec_st)
+        buf.set_string(area.x + 4, area.y + 4, ctx_shortcuts, green_st)
+
+        // Separator line
+        var c : int32 = 0
+        while c < area.width - 4 {
+            buf.set(area.x + 2 + c, area.y + 5, '─', border_st)
+            c = c + 1
+        }
+
+        // 4. Column 1: MDI shell and navigation
+        buf.set_string(area.x + 2, area.y + 6, "■ MDI SHELL & WINDOWS", sec_st)
+        buf.set_string(area.x + 4, area.y + 7, "F1", key_st)
+        buf.set_string(area.x + 12, area.y + 7, ": Help / Shortcuts", desc_st)
+
+        buf.set_string(area.x + 4, area.y + 8, "F2 / F10", key_st)
+        buf.set_string(area.x + 12, area.y + 8, ": Main menu", desc_st)
+
+        buf.set_string(area.x + 4, area.y + 9, "Tab / F6", key_st)
+        buf.set_string(area.x + 12, area.y + 9, ": Next window", desc_st)
+
+        buf.set_string(area.x + 4, area.y + 10, "F4 / C", key_st)
+        buf.set_string(area.x + 12, area.y + 10, ": Cascade windows", desc_st)
+
+        buf.set_string(area.x + 4, area.y + 11, "F5 / M", key_st)
+        buf.set_string(area.x + 12, area.y + 11, ": Tile windows", desc_st)
+
+        buf.set_string(area.x + 4, area.y + 12, "Alt+F3", key_st)
+        buf.set_string(area.x + 12, area.y + 12, ": Close window", desc_st)
+
+        buf.set_string(area.x + 4, area.y + 13, "Ctrl+Q", key_st)
+        buf.set_string(area.x + 12, area.y + 13, ": Quit the application", desc_st)
+
+        // 5. Column 2: modules and clipboard
+        var col2_x : int32 = area.x + 42
+        buf.set_string(col2_x, area.y + 6, "■ MODULES & CLIPBOARD", sec_st)
+
+        buf.set_string(col2_x + 2, area.y + 7, "Ctrl+A", key_st)
+        buf.set_string(col2_x + 10, area.y + 7, ": Accounts", desc_st)
+
+        buf.set_string(col2_x + 22, area.y + 7, "Ctrl+L", key_st)
+        buf.set_string(col2_x + 30, area.y + 7, ": Ledger", desc_st)
+
+        buf.set_string(col2_x + 2, area.y + 8, "Ctrl+P", key_st)
+        buf.set_string(col2_x + 10, area.y + 8, ": Scheduled", desc_st)
+
+        buf.set_string(col2_x + 22, area.y + 8, "Ctrl+B", key_st)
+        buf.set_string(col2_x + 30, area.y + 8, ": Budgets", desc_st)
+
+        buf.set_string(col2_x + 2, area.y + 9, "Ctrl+R", key_st)
+        buf.set_string(col2_x + 10, area.y + 9, ": Reports", desc_st)
+
+        buf.set_string(col2_x + 22, area.y + 9, "Ctrl+G", key_st)
+        buf.set_string(col2_x + 30, area.y + 9, ": Language", desc_st)
+
+        buf.set_string(col2_x + 2, area.y + 11, "Ctrl+C", key_st)
+        buf.set_string(col2_x + 10, area.y + 11, ": Copy item", desc_st)
+
+        buf.set_string(col2_x + 2, area.y + 12, "Ctrl+X", key_st)
+        buf.set_string(col2_x + 10, area.y + 12, ": Cut item", desc_st)
+
+        buf.set_string(col2_x + 2, area.y + 13, "Ctrl+V", key_st)
+        buf.set_string(col2_x + 10, area.y + 13, ": Paste clipboard", desc_st)
+
+        // 6. Window footer, standard style
+        buf.set_string(area.x + 2, area.y + area.height - 1, "[Enter]", key_st)
+        buf.set_string(area.x + 9, area.y + area.height - 1, " or ", default_st)
+        buf.set_string(area.x + 13, area.y + area.height - 1, "[Esc]", key_st)
+        buf.set_string(area.x + 18, area.y + area.height - 1, " Close help", default_st)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.ESCAPE or ev.key == term.Key.ENTER {
+                return false
+            }
+        }
+        return false
+    }
+}
+
+class HelpDialogWindow {
+    var win : tui.Window
+    var view : HelpView
+
+    fn init() var {
+        self.win = tui.Window("", tui.Rect(4, 2, 84, 18))
+        self.view = HelpView()
+        self.win.set_content(cast<tui.Widget>(self.view))
+    }
+
+    fn set_context(desk : tui.Desktop, i18n : I18n) var {
+        self.view.set_context(desk, i18n)
+        self.win.title = i18n.t("win.help.title")
+    }
+
+    fn update_text(i18n : I18n) var {
+        self.win.title = i18n.t("win.help.title")
+        self.view.is_dirty = true
+    }
+
+    fn prepare_open() var {
+        self.view.update_active_title()
+        self.view.is_dirty = true
+    }
+
+    static fn create(i18n : I18n) -> HelpDialogWindow {
+        var w : HelpDialogWindow = HelpDialogWindow()
+        w.update_text(i18n)
+        return w
+    }
+}

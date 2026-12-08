@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Probe - Benchmark Engine & Statistics Unit Tests
+// ===========================================================================
+
+program stats_test
+
+import test
+import stats
+import probe
+
+fn test_stats_measures() {
+    var sample : array<float64, 0> = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+    test.assert_near(stats.min_of(sample), 2.0, 0.001)
+    test.assert_near(stats.max_of(sample), 9.0, 0.001)
+    test.assert_near(stats.mean(sample), 5.0, 0.001)
+    test.assert_near(stats.median(sample), 4.5, 0.001)
+
+    var p90 : float64 = stats.quantile(sample, 0.90)
+    test.assert_true(p90 >= 7.0 and p90 <= 9.0)
+
+    var sd : float64 = stats.stddev(sample)
+    test.assert_true(sd > 0.0)
+}
+
+fn test_benchmark_view_formatting() {
+    var b_res : probe.BenchmarkResult = probe.BenchmarkResult("http://api.example.com/v1/ping")
+    b_res.total_requests = 100
+    b_res.successful_requests = 95
+    b_res.failed_requests = 5
+    b_res.total_duration_ms = 250.0
+    b_res.rps = 400.0
+    b_res.min_ms = 1.5
+    b_res.mean_ms = 2.4
+    b_res.median_ms = 2.1
+    b_res.p90_ms = 3.5
+    b_res.p95_ms = 4.2
+    b_res.p99_ms = 6.0
+    b_res.max_ms = 8.5
+    b_res.stddev_ms = 0.8
+    b_res.status_counts["200"] = 95
+    b_res.status_counts["503"] = 5
+
+    var view_dark : string = probe.format_benchmark_view(b_res, false)
+    test.assert_true(view_dark.contains("api.example.com/v1/ping"))
+    test.assert_true(view_dark.contains("Throughput:"))
+    test.assert_true(view_dark.contains("400"))
+    test.assert_true(view_dark.contains("[200]: 95"))
+    test.assert_true(view_dark.contains("[503]: 5"))
+    test.assert_true(view_dark.contains("p50 (med):"))
+    test.assert_true(view_dark.contains("p99:"))
+
+    var view_light : string = probe.format_benchmark_view(b_res, true)
+    test.assert_true(view_light.contains("Benchmark Summary"))
+}
+
+fn test_benchmark_engine_run() {
+    var engine : probe.BenchmarkEngine = probe.BenchmarkEngine()
+    var cfg : probe.BenchmarkConfig = probe.BenchmarkConfig("http://127.0.0.1:29998/offline", 3)
+    cfg.timeout_ms = 200
+
+    var res : probe.BenchmarkResult = engine.run(cfg)
+    test.assert_eq<int32>(res.total_requests, 3)
+    test.assert_eq<int32>(res.latencies.len(), 3)
+    test.assert_eq<int32>(res.failed_requests, 3)
+    test.assert_true(res.status_counts.contains("Error"))
+    test.assert_true(res.total_duration_ms > 0.0)
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("stats_measures", test_stats_measures)
+    runner.add("benchmark_view_formatting", test_benchmark_view_formatting)
+    runner.add("benchmark_engine_run", test_benchmark_engine_run)
+    return runner.run_and_report()
+}

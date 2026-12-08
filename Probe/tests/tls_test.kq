@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Probe - TLS & Certificate Inspector Unit Tests
+// ===========================================================================
+
+program tls_test
+
+import test
+import probe
+
+fn test_host_port_extraction() {
+    var hp1 : array<string, 2> = probe.extract_host_port("example.com")
+    test.assert_eq<string>(hp1[0], "example.com")
+    test.assert_eq<string>(hp1[1], "443")
+
+    var hp2 : array<string, 2> = probe.extract_host_port("https://api.test.org:8443/graphql")
+    test.assert_eq<string>(hp2[0], "api.test.org")
+    test.assert_eq<string>(hp2[1], "8443")
+
+    var hp3 : array<string, 2> = probe.extract_host_port("http://127.0.0.1:8080")
+    test.assert_eq<string>(hp3[0], "127.0.0.1")
+    test.assert_eq<string>(hp3[1], "8080")
+}
+
+fn test_calc_days_remaining() {
+    // Empty or invalid returns 0
+    test.assert_eq<int32>(probe.calc_days_remaining(""), 0)
+    test.assert_eq<int32>(probe.calc_days_remaining("invalid-date"), 0)
+}
+
+fn test_format_cert_view() {
+    var cert : probe.TlsCertSummary = probe.TlsCertSummary()
+    cert.subject = "CN=api.koloq-lang.org"
+    cert.issuer = "CN=Let's Encrypt Authority X3"
+    cert.common_name = "api.koloq-lang.org"
+    cert.san = ["dns:api.koloq-lang.org", "dns:koloq-lang.org"]
+    cert.not_before = "2026-01-01T00:00:00Z"
+    cert.not_after = "2026-12-31T23:59:59Z"
+    cert.serial_number = "04ab3f98c1"
+    cert.fingerprint_sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    cert.cipher = "TLS_AES_256_GCM_SHA384"
+    cert.tls_version = "TLSv1.3"
+    cert.alpn = "h2"
+    cert.days_remaining = 75
+    cert.is_valid = true
+
+    var view_dark : string = probe.format_cert_view(cert, "api.koloq-lang.org", false)
+    test.assert_true(view_dark.contains("api.koloq-lang.org"))
+    test.assert_true(view_dark.contains("Let's Encrypt"))
+    test.assert_true(view_dark.contains("[VALID]"))
+    test.assert_true(view_dark.contains("75 days remaining"))
+    test.assert_true(view_dark.contains("TLS_AES_256_GCM_SHA384"))
+    test.assert_true(view_dark.contains("TLSv1.3"))
+    test.assert_true(view_dark.contains("h2"))
+
+    var view_light : string = probe.format_cert_view(cert, "api.koloq-lang.org", true)
+    test.assert_true(view_light.contains("api.koloq-lang.org"))
+    test.assert_true(view_light.contains("[VALID]"))
+}
+
+fn test_tls_inspector_unreachable() {
+    var inspector : probe.TlsInspector = probe.TlsInspector()
+    var res : probe.TlsCertSummary = inspector.inspect("127.0.0.1", 29999, false, 500)
+    test.assert_false(res.is_valid)
+    test.assert_true(res.issuer.contains("Connection failed"))
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("host_port_extraction", test_host_port_extraction)
+    runner.add("calc_days_remaining", test_calc_days_remaining)
+    runner.add("format_cert_view", test_format_cert_view)
+    runner.add("tls_inspector_unreachable", test_tls_inspector_unreachable)
+    return runner.run_and_report()
+}

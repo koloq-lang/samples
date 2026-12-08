@@ -1,0 +1,381 @@
+{
+  "format": "money",
+  "version": 1,
+  "metadata": {
+    "title": "Personal Wallet",
+    "created_at": "2026-10-08T08:00:00Z",
+    "updated_at": "2026-10-09T14:00:00Z",
+    "base_currency": "EUR",
+    "language": "en"
+  },
+  "currencies": [
+    {
+      "code": "EUR",
+      "name": "Euro",
+      "symbol": "€",
+      "decimals": 2,
+      "description": "European reference currency"
+    },
+    {
+      "code": "USD",
+      "name": "US Dollar",
+      "symbol": "$",
+      "decimals": 2,
+      "description": "United States Dollar"
+    },
+    {
+      "code": "CHF",
+      "name": "Franc Suisse",
+      "symbol": "CHF",
+      "decimals": 2,
+      "description": "Swiss currency"
+    },
+    {
+      "code": "GBP",
+      "name": "Livre Sterling",
+      "symbol": "£",
+      "decimals": 2,
+      "description": "British Pound Sterling"
+    }
+  ],
+  "categories": [
+    {
+      "id": "cat_salary",
+      "name": "Salary & Income",
+      "kind": "INCOME",
+      "icon": "💼",
+      "color": "green",
+      "description": "Net wages and salary"
+    },
+    {
+      "id": "cat_food",
+      "name": "Food & Groceries",
+      "kind": "EXPENSE",
+      "icon": "🛒",
+      "color": "yellow",
+      "description": "Groceries, supermarket and meals"
+    },
+    {
+      "id": "cat_housing",
+      "name": "Housing & Utilities",
+      "kind": "EXPENSE",
+      "icon": "🏠",
+      "color": "blue",
+      "description": "Rent, water, gas and electricity"
+    },
+    {
+      "id": "cat_transport",
+      "name": "Transport & Fuel",
+      "kind": "EXPENSE",
+      "icon": "🚗",
+      "color": "cyan",
+      "description": "Fuel, train, public transit"
+    },
+    {
+      "id": "cat_leisure",
+      "name": "Leisure & Dining",
+      "kind": "EXPENSE",
+      "icon": "🎟️",
+      "color": "magenta",
+      "description": "Restaurants, entertainment, travel"
+    },
+    {
+      "id": "cat_insurance",
+      "name": "Health & Insurance",
+      "kind": "EXPENSE",
+      "icon": "🛡️",
+      "color": "blue",
+      "description": "Health, auto and home insurance"
+    },
+    {
+      "id": "cat_savings",
+      "name": "Savings & Transfers",
+      "kind": "TRANSFER",
+      "icon": "🔁",
+      "color": "cyan",
+      "description": "Internal transfers to savings accounts"
+    }
+  ],
+  "accounts": [
+    {
+      "id": "acc_01",
+      "name": "Main Checking Account",
+      "type": "CHECKING",
+      "currency": "EUR",
+      "icon": "💳",
+      "color": "cyan",
+      "description": "Daily checking account (BNP Paribas)",
+      "initial_balance": 1500.0,
+      "opening_date": "2026-01-01"
+    },
+    {
+      "id": "acc_02",
+      "name": "Savings Account",
+      "type": "SAVINGS",
+      "currency": "EUR",
+      "icon": "🏦",
+      "color": "green",
+      "description": "Emergency and precaution fund (3.0%)",
+      "initial_balance": 10500.0,
+      "opening_date": "2025-06-15"
+    },
+    {
+      "id": "acc_03",
+      "name": "Investment Portfolio",
+      "type": "INVESTMENT",
+      "currency": "EUR",
+      "icon": "📈",
+      "color": "blue",
+      "description": "Long-term investments and ETFs",
+      "initial_balance": 7500.0,
+      "opening_date": "2025-09-01"
+    },
+    {
+      "id": "acc_04",
+      "name": "Travel Credit Card",
+      "type": "CREDIT_CARD",
+      "currency": "USD",
+      "icon": "💳",
+      "color": "yellow",
+      "description": "No-fee foreign currency spending",
+      "initial_balance": 670.0,
+      "opening_date": "2026-02-10"
+    }
+  ],
+  "transactions": [
+    {
+      "id": "tx_001",
+      "account_id": "acc_01",
+      "date": "2026-10-01",
+      "payee": "Employer Corp",
+      "description": "Monthly net salary",
+      "category_id": "cat_salary",
+      "amount": 3200.0,
+      "kind": "INCOME",
+      "reconciled": true,
+      "transfer_account_id": ""
+    },
+    {
+      "id": "tx_002",
+      "account_id": "acc_01",
+      "date": "2026-10-02",
+      "payee": "Landlord - Rent",
+      "description": "Monthly apartment rent",
+      "category_id": "cat_housing",
+      "amount": -950.0,
+      "kind": "EXPENSE",
+      "reconciled": true,
+      "transfer_account_id": ""
+    },
+    {
+      "id": "tx_003",
+      "account_id": "acc_01",
+      "date": "2026-10-03",
+      "payee": "Organic Supermarket",
+      "description": "Weekly grocery shopping",
+      "category_id": "cat_food",
+      "amount": -142.5,
+      "kind": "EXPENSE",
+      "reconciled": true,
+      "transfer_account_id": ""
+    },
+    {
+      "id": "tx_004",
+      "account_id": "acc_01",
+      "date": "2026-10-04",
+      "payee": "Total Gas Station",
+      "description": "Unleaded fuel refill",
+      "category_id": "cat_transport",
+      "amount": -78.0,
+      "kind": "EXPENSE",
+      "reconciled": false,
+      "transfer_account_id": ""
+    },
+    {
+      "id": "tx_005",
+      "account_id": "acc_01",
+      "date": "2026-10-05",
+      "payee": "Le Petit Chef Restaurant",
+      "description": "Dinner with colleagues",
+      "category_id": "cat_leisure",
+      "amount": -35.0,
+      "kind": "EXPENSE",
+      "reconciled": false,
+      "transfer_account_id": ""
+    },
+    {
+      "id": "tx_006",
+      "account_id": "acc_01",
+      "date": "2026-10-06",
+      "payee": "Central Pharmacy",
+      "description": "Medications and care",
+      "category_id": "cat_insurance",
+      "amount": -24.8,
+      "kind": "EXPENSE",
+      "reconciled": true,
+      "transfer_account_id": ""
+    },
+    {
+      "id": "tx_007",
+      "account_id": "acc_01",
+      "date": "2026-10-07",
+      "payee": "Artisan Bakery",
+      "description": "Breads and pastries",
+      "category_id": "cat_food",
+      "amount": -12.4,
+      "kind": "EXPENSE",
+      "reconciled": true,
+      "transfer_account_id": ""
+    },
+    {
+      "id": "tx_008",
+      "account_id": "acc_01",
+      "date": "2026-10-08",
+      "payee": "Auto Savings Transfer",
+      "description": "Monthly transfer to Savings",
+      "category_id": "cat_savings",
+      "amount": -500.0,
+      "kind": "TRANSFER",
+      "reconciled": true,
+      "transfer_account_id": "acc_02"
+    },
+    {
+      "id": "tx_009",
+      "account_id": "acc_02",
+      "date": "2026-10-08",
+      "payee": "Auto Savings Transfer",
+      "description": "Monthly transfer from Checking",
+      "category_id": "cat_savings",
+      "amount": 500.0,
+      "kind": "TRANSFER",
+      "reconciled": true,
+      "transfer_account_id": "acc_01"
+    }
+  ],
+  "scheduled_transactions": [
+    {
+      "id": "sch_001",
+      "account_id": "acc_01",
+      "payee": "Landlord - Rent",
+      "description": "Primary residence rent",
+      "category_id": "cat_housing",
+      "amount": -950.0,
+      "kind": "EXPENSE",
+      "start_date": "2026-01-05",
+      "recurrence_type": "MONTHLY",
+      "recurrence_interval": 1,
+      "day_of_month": 5,
+      "next_due_date": "2026-11-05",
+      "end_date": "",
+      "auto_post": false
+    },
+    {
+      "id": "sch_002",
+      "account_id": "acc_01",
+      "payee": "Health Insurance",
+      "description": "Quarterly health coverage",
+      "category_id": "cat_insurance",
+      "amount": -180.0,
+      "kind": "EXPENSE",
+      "start_date": "2026-01-10",
+      "recurrence_type": "QUARTERLY",
+      "recurrence_interval": 3,
+      "day_of_month": 10,
+      "next_due_date": "2026-10-10",
+      "end_date": "",
+      "auto_post": false
+    },
+    {
+      "id": "sch_003",
+      "account_id": "acc_01",
+      "payee": "Fiber Internet Provider",
+      "description": "High-speed broadband internet",
+      "category_id": "cat_housing",
+      "amount": -39.99,
+      "kind": "EXPENSE",
+      "start_date": "2026-01-25",
+      "recurrence_type": "MONTHLY",
+      "recurrence_interval": 1,
+      "day_of_month": 25,
+      "next_due_date": "2026-10-25",
+      "end_date": "",
+      "auto_post": false
+    },
+    {
+      "id": "sch_004",
+      "account_id": "acc_01",
+      "payee": "Mobile Phone Operator",
+      "description": "5G mobile plan",
+      "category_id": "cat_housing",
+      "amount": -19.99,
+      "kind": "EXPENSE",
+      "start_date": "2026-01-28",
+      "recurrence_type": "MONTHLY",
+      "recurrence_interval": 1,
+      "day_of_month": 28,
+      "next_due_date": "2026-11-28",
+      "end_date": "",
+      "auto_post": false
+    },
+    {
+      "id": "sch_005",
+      "account_id": "acc_01",
+      "payee": "Tax Administration",
+      "description": "Annual property tax",
+      "category_id": "cat_housing",
+      "amount": -850.0,
+      "kind": "EXPENSE",
+      "start_date": "2026-01-15",
+      "recurrence_type": "ANNUAL",
+      "recurrence_interval": 12,
+      "day_of_month": 15,
+      "next_due_date": "2027-01-15",
+      "end_date": "",
+      "auto_post": false
+    }
+  ],
+  "budgets": [
+    {
+      "id": "bgt_001",
+      "category_id": "cat_food",
+      "period": "MONTHLY",
+      "amount_limit": 600.0,
+      "alert_threshold_percent": 80
+    },
+    {
+      "id": "bgt_002",
+      "category_id": "cat_leisure",
+      "period": "MONTHLY",
+      "amount_limit": 250.0,
+      "alert_threshold_percent": 80
+    },
+    {
+      "id": "bgt_003",
+      "category_id": "cat_transport",
+      "period": "MONTHLY",
+      "amount_limit": 180.0,
+      "alert_threshold_percent": 80
+    },
+    {
+      "id": "bgt_004",
+      "category_id": "cat_housing",
+      "period": "MONTHLY",
+      "amount_limit": 1100.0,
+      "alert_threshold_percent": 90
+    }
+  ],
+  "reports": [
+    {
+      "id": "rep_001",
+      "name": "Monthly Expenses by Category",
+      "type": "EXPENSE_BY_CATEGORY",
+      "period": "CURRENT_MONTH"
+    },
+    {
+      "id": "rep_002",
+      "name": "Cash Flow Income vs Expense",
+      "type": "INCOME_VS_EXPENSE",
+      "period": "CURRENT_MONTH"
+    }
+  ]
+}

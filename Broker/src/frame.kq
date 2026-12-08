@@ -1,0 +1,154 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Broker - Framed Binary Protocol Definition (Frame)
+// ===========================================================================
+
+module broker
+
+import hash
+
+export enum PacketType {
+    UNKNOWN = 0,
+    CONNECT = 1,
+    CONNACK = 2,
+    PUBLISH = 3,
+    PUBACK = 4,
+    SUBSCRIBE = 5,
+    SUBACK = 6,
+    UNSUBSCRIBE = 7,
+    MESSAGE = 8,
+    ACK = 9,
+    POLL = 10,
+    PING = 11,
+    PONG = 12,
+    DISCONNECT = 15
+}
+
+export const MAGIC_0 : uint8 = 78   // 'N'
+export const MAGIC_1 : uint8 = 88   // 'X'
+export const MAGIC_2 : uint8 = 66   // 'B'
+export const MAGIC_3 : uint8 = 75   // 'K'
+export const PROTOCOL_VERSION : uint8 = 1
+export const FIXED_HEADER_SIZE : int32 = 26
+
+export class FrameException extends root.Exception {
+    var reason : string
+
+    fn init(reason : string) var {
+        super.init()
+        self.reason = reason
+    }
+}
+
+export class Frame {
+    var packet_type : enum PacketType
+    var flags : uint16
+    var sequence_id : uint64
+    var topic : string
+    var payload : array<uint8, 0>
+    var checksum : uint32
+
+    fn init() var {
+        self.packet_type = enum PacketType.UNKNOWN
+        self.flags = 0
+        self.sequence_id = 0
+        self.topic = ""
+        self.payload = []
+        self.checksum = 0
+    }
+
+    static fn create(pt : enum PacketType, topic : string, payload : array<uint8, 0>, seq : uint64 = 0, flags : uint16 = 0) -> Frame {
+        var f : Frame = Frame()
+        f.packet_type = pt
+        f.topic = topic
+        f.payload = payload
+        f.sequence_id = seq
+        f.flags = flags
+        f.checksum = hash.crc32(payload)
+        return f
+    }
+
+    static fn create_string(pt : enum PacketType, topic : string, text_payload : string, seq : uint64 = 0, flags : uint16 = 0) -> Frame {
+        var bytes_arr : array<uint8, 0> = text_payload.bytes()
+        return Frame.create(pt, topic, bytes_arr, seq, flags)
+    }
+
+    static fn connect_frame(client_id : string) -> Frame {
+        return Frame.create_string(enum PacketType.CONNECT, "", client_id, 0, 0)
+    }
+
+    static fn connack_frame(session_id : uint64, success : bool) -> Frame {
+        var status_str : string = "OK"
+        if not success {
+            status_str = "REJECTED"
+        }
+        var flags_val : uint16 = 0
+        if success {
+            flags_val = 1
+        }
+        return Frame.create_string(enum PacketType.CONNACK, "", status_str, session_id, flags_val)
+    }
+
+    static fn publish_frame(seq : uint64, topic : string, payload : array<uint8, 0>, qos : uint16 = 1) -> Frame {
+        return Frame.create(enum PacketType.PUBLISH, topic, payload, seq, qos)
+    }
+
+    static fn puback_frame(seq : uint64, success : bool = true) -> Frame {
+        var f_val : uint16 = 0
+        if success {
+            f_val = 1
+        }
+        return Frame.create(enum PacketType.PUBACK, "", [], seq, f_val)
+    }
+
+    static fn subscribe_frame(seq : uint64, topic_pattern : string) -> Frame {
+        return Frame.create(enum PacketType.SUBSCRIBE, topic_pattern, [], seq, 0)
+    }
+
+    static fn suback_frame(seq : uint64, success : bool = true) -> Frame {
+        var f_val : uint16 = 0
+        if success {
+            f_val = 1
+        }
+        return Frame.create(enum PacketType.SUBACK, "", [], seq, f_val)
+    }
+
+    static fn unsubscribe_frame(seq : uint64, topic_pattern : string) -> Frame {
+        return Frame.create(enum PacketType.UNSUBSCRIBE, topic_pattern, [], seq, 0)
+    }
+
+    static fn message_frame(seq : uint64, topic : string, payload : array<uint8, 0>) -> Frame {
+        return Frame.create(enum PacketType.MESSAGE, topic, payload, seq, 0)
+    }
+
+    static fn ack_frame(seq : uint64) -> Frame {
+        return Frame.create(enum PacketType.ACK, "", [], seq, 0)
+    }
+
+    static fn poll_frame(queue_topic : string) -> Frame {
+        return Frame.create(enum PacketType.POLL, queue_topic, [], 0, 0)
+    }
+
+    static fn ping_frame() -> Frame {
+        return Frame.create(enum PacketType.PING, "", [], 0, 0)
+    }
+
+    static fn pong_frame() -> Frame {
+        return Frame.create(enum PacketType.PONG, "", [], 0, 0)
+    }
+
+    static fn disconnect_frame() -> Frame {
+        return Frame.create(enum PacketType.DISCONNECT, "", [], 0, 0)
+    }
+
+    fn payload_as_string() -> string {
+        var sb : text.StringBuilder = text.StringBuilder()
+        var i : int32 = 0
+        while i < self.payload.len() {
+            sb.append_char(cast<char>(self.payload[i]))
+            i = i + 1
+        }
+        return sb.to_string()
+    }
+}

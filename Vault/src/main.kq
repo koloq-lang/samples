@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Vault - CLI Executable Entry Point
+// ===========================================================================
+
+program main
+
+import vault
+
+fn main() {
+    vault.run()
+}

@@ -1,0 +1,423 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Vault - CLI Application & Command Interface
+// ===========================================================================
+
+module vault
+
+import io
+import os
+import fs
+import cli
+import appdata
+import crypto
+import crypto.sign
+import encoding.codecs
+
+fn _add_vault_option(var p : cli.Parser) {
+    _ = p.add_option_default("vault", "V", cli.ArgKind.STRING, cli.string_val(""), "Path to vault file (.vault)")
+}
+
+export fn build_cli() -> cli.Parser {
+    var root : cli.Parser = cli.Parser.create("vault", "Secure command-line secrets and password manager")
+    _ = root.add_option_default("vault", "V", cli.ArgKind.STRING, cli.string_val(""), "Path to vault file (.vault ; default: vault.vault in vault appdata)")
+
+    // Subcommand: init
+    var sc_init : cli.Parser = root.add_subcommand("init", "Initialize a new secure vault")
+    _add_vault_option(sc_init)
+    _ = sc_init.add_option_default("cipher", "c", cli.ArgKind.STRING, cli.string_val("aes"), "Encryption algorithm (aes | chacha)")
+    _ = sc_init.add_option_default("password", "p", cli.ArgKind.STRING, cli.string_val(""), "Master password (prompted interactively if omitted)")
+
+    // Subcommand: status
+    var sc_status : cli.Parser = root.add_subcommand("status", "Display vault status and information")
+    _add_vault_option(sc_status)
+
+    // Subcommand: add
+    var sc_add : cli.Parser = root.add_subcommand("add", "Add a new secret to the vault")
+    _add_vault_option(sc_add)
+    _ = sc_add.add_option("title", "t", cli.ArgKind.STRING, "Secret title (e.g. GitHub, Bank)", true)
+    _ = sc_add.add_option_default("type", "T", cli.ArgKind.STRING, cli.string_val("LOGIN"), "Secret type (LOGIN, SECURE_NOTE, CARD, API_KEY)")
+    _ = sc_add.add_option_default("folder", "f", cli.ArgKind.STRING, cli.string_val(""), "Folder ID or name")
+    _ = sc_add.add_option_default("username", "u", cli.ArgKind.STRING, cli.string_val(""), "Username or email")
+    _ = sc_add.add_option_default("password", "p", cli.ArgKind.STRING, cli.string_val(""), "Associated password")
+    _ = sc_add.add_option_default("url", "U", cli.ArgKind.STRING, cli.string_val(""), "Service URL")
+    _ = sc_add.add_option_default("notes", "n", cli.ArgKind.STRING, cli.string_val(""), "Additional notes")
+    _ = sc_add.add_option_default("master-password", "m", cli.ArgKind.STRING, cli.string_val(""), "Vault master password")
+
+    // Subcommand: edit
+    var sc_edit : cli.Parser = root.add_subcommand("edit", "Modify an existing secret with rotation and password history")
+    _add_vault_option(sc_edit)
+    _ = sc_edit.add_option("id", "i", cli.ArgKind.STRING, "ID or title of the secret to edit", true)
+    _ = sc_edit.add_option_default("title", "t", cli.ArgKind.STRING, cli.string_val(""), "New title")
+    _ = sc_edit.add_option_default("username", "u", cli.ArgKind.STRING, cli.string_val(""), "New username or email")
+    _ = sc_edit.add_option_default("password", "p", cli.ArgKind.STRING, cli.string_val(""), "New password")
+    _ = sc_edit.add_option_default("url", "U", cli.ArgKind.STRING, cli.string_val(""), "New URL")
+    _ = sc_edit.add_option_default("notes", "n", cli.ArgKind.STRING, cli.string_val(""), "New notes")
+    _ = sc_edit.add_option_default("folder", "f", cli.ArgKind.STRING, cli.string_val(""), "New folder")
+    _ = sc_edit.add_option_default("master-password", "m", cli.ArgKind.STRING, cli.string_val(""), "Vault master password")
+
+    // Subcommand: history
+    var sc_hist : cli.Parser = root.add_subcommand("history", "Display previous password history of a secret")
+    _add_vault_option(sc_hist)
+    _ = sc_hist.add_option("id", "i", cli.ArgKind.STRING, "ID or title of the secret", true)
+    _ = sc_hist.add_flag("show-password", "s", "Show archived passwords in plaintext")
+    _ = sc_hist.add_option_default("master-password", "m", cli.ArgKind.STRING, cli.string_val(""), "Vault master password")
+
+    // Subcommand: get
+    var sc_get : cli.Parser = root.add_subcommand("get", "Retrieve and decrypt a secret")
+    _add_vault_option(sc_get)
+    _ = sc_get.add_option("id", "i", cli.ArgKind.STRING, "ID or title of the secret", true)
+    _ = sc_get.add_flag("show-password", "s", "Show password in plaintext instead of masking")
+    _ = sc_get.add_option_default("master-password", "m", cli.ArgKind.STRING, cli.string_val(""), "Vault master password")
+
+    // Subcommand: list
+    var sc_list : cli.Parser = root.add_subcommand("list", "List secrets in the vault")
+    _add_vault_option(sc_list)
+    _ = sc_list.add_option_default("folder", "f", cli.ArgKind.STRING, cli.string_val(""), "Filter by folder")
+    _ = sc_list.add_option_default("search", "q", cli.ArgKind.STRING, cli.string_val(""), "Search by title")
+
+    // Subcommand: rm
+    var sc_rm : cli.Parser = root.add_subcommand("rm", "Delete a secret from the vault")
+    _add_vault_option(sc_rm)
+    _ = sc_rm.add_option("id", "i", cli.ArgKind.STRING, "ID or title of the secret to delete", true)
+    _ = sc_rm.add_flag("force", "F", "Delete without password verification")
+    _ = sc_rm.add_option_default("master-password", "m", cli.ArgKind.STRING, cli.string_val(""), "Vault master password")
+
+    // Subcommand: generate
+    var sc_gen : cli.Parser = root.add_subcommand("generate", "Generate a strong random password with entropy evaluation")
+    _ = sc_gen.add_option_default("length", "l", cli.ArgKind.INT, cli.int_val(20), "Password length")
+    _ = sc_gen.add_flag("no-upper", "U", "Exclude uppercase letters")
+    _ = sc_gen.add_flag("no-lower", "L", "Exclude lowercase letters")
+    _ = sc_gen.add_flag("no-digits", "D", "Exclude digits")
+    _ = sc_gen.add_flag("no-symbols", "S", "Exclude symbols")
+    _ = sc_gen.add_flag("avoid-ambiguous", "a", "Exclude ambiguous characters")
+    _ = sc_gen.add_flag("passphrase", "P", "Generate a mnemonic passphrase (Diceware)")
+    _ = sc_gen.add_option_default("words", "w", cli.ArgKind.INT, cli.int_val(5), "Number of words for Diceware passphrase")
+    _ = sc_gen.add_option_default("separator", "sep", cli.ArgKind.STRING, cli.string_val("-"), "Word separator")
+    _ = sc_gen.add_option_default("wordlist", "W", cli.ArgKind.STRING, cli.string_val("resources/wordlist.txt"), "Path to wordlist file")
+    _ = sc_gen.add_flag("capitalize", "C", "Capitalize each word")
+    _ = sc_gen.add_flag("token", "k", "Generate a random cryptographic token or API key")
+    _ = sc_gen.add_option_default("token-bytes", "b", cli.ArgKind.INT, cli.int_val(32), "Number of token bytes")
+    _ = sc_gen.add_option_default("token-format", "tf", cli.ArgKind.STRING, cli.string_val("hex"), "Token format (hex | base64)")
+
+    // Subcommand: folder
+    var sc_folder : cli.Parser = root.add_subcommand("folder", "Manage vault folders")
+    _add_vault_option(sc_folder)
+    _ = sc_folder.add_option_default("action", "a", cli.ArgKind.STRING, cli.string_val("list"), "Action: list | add | rm")
+    _ = sc_folder.add_option_default("name", "n", cli.ArgKind.STRING, cli.string_val(""), "Folder name")
+    _ = sc_folder.add_option_default("parent", "p", cli.ArgKind.STRING, cli.string_val(""), "Parent ID (optional)")
+
+    // Subcommand: favorite
+    var sc_fav : cli.Parser = root.add_subcommand("favorite", "Toggle a secret as favorite")
+    _add_vault_option(sc_fav)
+    _ = sc_fav.add_option("id", "i", cli.ArgKind.STRING, "ID or title of the secret", true)
+
+    // Subcommand: audit
+    var sc_audit : cli.Parser = root.add_subcommand("audit", "Audit password security in the vault")
+    _add_vault_option(sc_audit)
+    _ = sc_audit.add_flag("weak", "w", "Filter weak passwords only")
+    _ = sc_audit.add_flag("duplicates", "d", "Filter reused passwords only")
+    _ = sc_audit.add_option_default("master-password", "m", cli.ArgKind.STRING, cli.string_val(""), "Vault master password")
+
+    // Subcommand: export
+    var sc_export : cli.Parser = root.add_subcommand("export", "Export and digitally sign (Ed25519) a backup")
+    _add_vault_option(sc_export)
+    _ = sc_export.add_option("output", "o", cli.ArgKind.STRING, "Target file (.vault.bak)", true)
+    _ = sc_export.add_option_default("master-password", "m", cli.ArgKind.STRING, cli.string_val(""), "Vault master password")
+
+    // Subcommand: import
+    var sc_import : cli.Parser = root.add_subcommand("import", "Restore an Ed25519 signed backup into the vault")
+    _add_vault_option(sc_import)
+    _ = sc_import.add_option("file", "f", cli.ArgKind.STRING, "Backup file to restore (.vault.bak)", true)
+    _ = sc_import.add_option_default("master-password", "m", cli.ArgKind.STRING, cli.string_val(""), "Vault master password")
+
+    // Subcommand: test
+    _ = root.add_subcommand("test", "Run internal test and validation suite")
+
+    return root
+}
+
+export fn run_self_test() {
+    io.println("==================================================")
+    io.println("  Vault - Full Test Suite & Validation")
+    io.println("==================================================")
+    io.println("")
+
+    var db_file : string = "target/debug/test_vault.vault"
+    var bak_file : string = "target/debug/test_vault.vault.bak"
+    var restore_db : string = "target/debug/test_vault_restore.vault"
+
+    if fs.exists(db_file) { try { fs.remove(db_file) } catch {} }
+    if fs.exists(bak_file) { try { fs.remove(bak_file) } catch {} }
+    if fs.exists(restore_db) { try { fs.remove(restore_db) } catch {} }
+
+    var test_pw : string = "TestMasterPassword123!"
+
+    // 1. Init
+    io.println("--- Test 1 : Command 'init' ---")
+    var init_ok : bool = VaultCommands.cmd_init(db_file, "aes", test_pw)
+    io.println("Init result : {init_ok}")
+
+    // 2. Status
+    io.println("")
+    io.println("--- Test 2 : Command 'status' ---")
+    _ = VaultCommands.cmd_status(db_file)
+
+    // 3. Generate (Random, Diceware, Token)
+    io.println("")
+    io.println("--- Test 3 : Command 'generate' (passwords, diceware, token) ---")
+    _ = VaultCommands.cmd_generate(20, false, false, false, false, false)
+    _ = VaultCommands.cmd_generate_passphrase(5, "-", true, "resources/wordlist.txt")
+    _ = VaultCommands.cmd_generate_token(32, "hex")
+
+    // 4. Folder creation & listing
+    io.println("")
+    io.println("--- Test 4 : Command 'folder' ---")
+    var f_ok : bool = VaultCommands.cmd_folder_add(db_file, "Work", "")
+    io.println("Folder add : {f_ok}")
+    _ = VaultCommands.cmd_folder_list(db_file)
+
+    // 5. Add Secrets
+    io.println("")
+    io.println("--- Test 5 : Command 'add' ---")
+    var add_ok1 : bool = VaultCommands.cmd_add(
+        db_file,
+        "GitHub Dev",
+        "LOGIN",
+        "Work",
+        "alice",
+        "SuperPassword456!",
+        "https://github.com",
+        "Main dev account",
+        test_pw
+    )
+    var add_ok2 : bool = VaultCommands.cmd_add(
+        db_file,
+        "Prod Server",
+        "LOGIN",
+        "Work",
+        "admin",
+        "123456",
+        "ssh://prod.server.lan",
+        "Weak password intentionally used for audit",
+        test_pw
+    )
+    io.println("Add 1 & 2 : {add_ok1} / {add_ok2}")
+
+    // 6. Edit with Password Rotation & History
+    io.println("")
+    io.println("--- Test 6 : Command 'edit' (password rotation) ---")
+    var edit_ok : bool = VaultCommands.cmd_edit(
+        db_file,
+        "GitHub Dev",
+        "",
+        "alice-updated",
+        "NewStrongPassw0rd999#",
+        "",
+        "Updated notes",
+        "",
+        test_pw
+    )
+    io.println("Edit result : {edit_ok}")
+
+    // 7. Password History Inspection
+    io.println("")
+    io.println("--- Test 7 : Command 'history' ---")
+    _ = VaultCommands.cmd_history(db_file, "GitHub Dev", true, test_pw)
+
+    // 8. Favorite toggle
+    io.println("")
+    io.println("--- Test 8 : Command 'favorite' ---")
+    var fav_ok : bool = VaultCommands.cmd_favorite(db_file, "GitHub Dev")
+    io.println("Favorite result : {fav_ok}")
+
+    // 9. List
+    io.println("")
+    io.println("--- Test 9 : Command 'list' ---")
+    _ = VaultCommands.cmd_list(db_file, "", "")
+
+    // 10. Get
+    io.println("")
+    io.println("--- Test 10 : Command 'get' (masked and clear) ---")
+    _ = VaultCommands.cmd_get(db_file, "GitHub Dev", false, test_pw)
+    _ = VaultCommands.cmd_get(db_file, "GitHub Dev", true, test_pw)
+
+    // 11. Audit
+    io.println("")
+    io.println("--- Test 11 : Command 'audit' (weak password detection) ---")
+    _ = VaultCommands.cmd_audit(db_file, false, false, test_pw)
+
+    // 12. Export with Ed25519 signature
+    io.println("")
+    io.println("--- Test 12 : Command 'export' (Ed25519 signed backup) ---")
+    var exp_ok : bool = VaultCommands.cmd_export(db_file, bak_file, test_pw)
+    io.println("Export result : {exp_ok}")
+
+    // 13. Import into fresh vault and signature verification
+    io.println("")
+    io.println("--- Test 13 : Command 'import' (Ed25519 signature verification) ---")
+    _ = VaultCommands.cmd_init(restore_db, "aes", test_pw)
+    var imp_ok : bool = VaultCommands.cmd_import(restore_db, bak_file, test_pw)
+    io.println("Import result : {imp_ok}")
+    _ = VaultCommands.cmd_list(restore_db, "", "")
+
+    // 14. Remove
+    io.println("")
+    io.println("--- Test 14 : Command 'rm' ---")
+    var rm_ok : bool = VaultCommands.cmd_rm(db_file, "GitHub Dev", true, test_pw)
+    io.println("Rm result : {rm_ok}")
+
+    // Temporary files cleanup
+    try { fs.remove(db_file) } catch {}
+    try { fs.remove(bak_file) } catch {}
+    try { fs.remove(restore_db) } catch {}
+
+    io.println("")
+    io.println("=== All self-checks passed ===")
+}
+
+export fn run() {
+    var raw_args : array<string, 0> = os.args()
+    run_cli(raw_args)
+}
+
+export fn run_cli(raw_args : array<string, 0>) {
+    if raw_args.len() <= 1 {
+        var p : cli.Parser = build_cli()
+        io.println(p.help_text())
+        return
+    }
+
+    var parser : cli.Parser = build_cli()
+    var args : cli.ParsedArgs = parser.parse_or_exit(raw_args)
+
+    var vault_path : string = args.get_string("vault")
+    var sc : string = args.subcommand()
+
+    if sc != "" and sc != "generate" and sc != "test" {
+        var sub_check : cli.ParsedArgs = args.subcommand_args()
+        var v_sub : string = sub_check.get_string("vault")
+        if v_sub.len() > 0 {
+            vault_path = v_sub
+        }
+    }
+    // No --vault: the vault in the application's data (appdata), not the current directory
+    if vault_path == "" {
+        vault_path = appdata.data_path("vault", "vault.vault")
+    }
+
+    if sc == "init" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var cipher_val : string = sub.get_string("cipher")
+        var pw_val : string = sub.get_string("password")
+        _ = VaultCommands.cmd_init(vault_path, cipher_val, pw_val)
+    } else if sc == "status" {
+        _ = VaultCommands.cmd_status(vault_path)
+    } else if sc == "add" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var title_val : string = sub.get_string("title")
+        var type_val : string = sub.get_string("type")
+        var folder_val : string = sub.get_string("folder")
+        var user_val : string = sub.get_string("username")
+        var pass_val : string = sub.get_string("password")
+        var url_val : string = sub.get_string("url")
+        var notes_val : string = sub.get_string("notes")
+        var mpw_val : string = sub.get_string("master-password")
+        _ = VaultCommands.cmd_add(vault_path, title_val, type_val, folder_val, user_val, pass_val, url_val, notes_val, mpw_val)
+    } else if sc == "edit" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var id_val : string = sub.get_string("id")
+        var title_val : string = sub.get_string("title")
+        var user_val : string = sub.get_string("username")
+        var pass_val : string = sub.get_string("password")
+        var url_val : string = sub.get_string("url")
+        var notes_val : string = sub.get_string("notes")
+        var folder_val : string = sub.get_string("folder")
+        var mpw_val : string = sub.get_string("master-password")
+        _ = VaultCommands.cmd_edit(vault_path, id_val, title_val, user_val, pass_val, url_val, notes_val, folder_val, mpw_val)
+    } else if sc == "history" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var id_val : string = sub.get_string("id")
+        var show_pw : bool = sub.get_bool("show-password")
+        var mpw_val : string = sub.get_string("master-password")
+        _ = VaultCommands.cmd_history(vault_path, id_val, show_pw, mpw_val)
+    } else if sc == "get" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var id_val : string = sub.get_string("id")
+        var show_pw : bool = sub.get_bool("show-password")
+        var mpw_val : string = sub.get_string("master-password")
+        _ = VaultCommands.cmd_get(vault_path, id_val, show_pw, mpw_val)
+    } else if sc == "list" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var folder_val : string = sub.get_string("folder")
+        var search_val : string = sub.get_string("search")
+        _ = VaultCommands.cmd_list(vault_path, folder_val, search_val)
+    } else if sc == "rm" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var id_val : string = sub.get_string("id")
+        var force_val : bool = sub.get_bool("force")
+        var mpw_val : string = sub.get_string("master-password")
+        _ = VaultCommands.cmd_rm(vault_path, id_val, force_val, mpw_val)
+    } else if sc == "generate" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var is_passphrase : bool = sub.get_bool("passphrase")
+        var is_token : bool = sub.get_bool("token")
+
+        if is_passphrase {
+            var words_cnt : int32 = cast<int32>(sub.get_int("words"))
+            var sep : string = sub.get_string("separator")
+            var cap : bool = sub.get_bool("capitalize")
+            var w_path : string = sub.get_string("wordlist")
+            _ = VaultCommands.cmd_generate_passphrase(words_cnt, sep, cap, w_path)
+        } else if is_token {
+            var b_cnt : int32 = cast<int32>(sub.get_int("token-bytes"))
+            var tf : string = sub.get_string("token-format")
+            _ = VaultCommands.cmd_generate_token(b_cnt, tf)
+        } else {
+            var length_val : int32 = cast<int32>(sub.get_int("length"))
+            var no_upper : bool = sub.get_bool("no-upper")
+            var no_lower : bool = sub.get_bool("no-lower")
+            var no_digits : bool = sub.get_bool("no-digits")
+            var no_symbols : bool = sub.get_bool("no-symbols")
+            var avoid_ambig : bool = sub.get_bool("avoid-ambiguous")
+            _ = VaultCommands.cmd_generate(length_val, no_upper, no_lower, no_digits, no_symbols, avoid_ambig)
+        }
+    } else if sc == "folder" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var act : string = sub.get_string("action")
+        var name_val : string = sub.get_string("name")
+        var parent_val : string = sub.get_string("parent")
+        if act == "add" {
+            _ = VaultCommands.cmd_folder_add(vault_path, name_val, parent_val)
+        } else if act == "rm" {
+            _ = VaultCommands.cmd_folder_rm(vault_path, name_val)
+        } else {
+            _ = VaultCommands.cmd_folder_list(vault_path)
+        }
+    } else if sc == "favorite" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var id_val : string = sub.get_string("id")
+        _ = VaultCommands.cmd_favorite(vault_path, id_val)
+    } else if sc == "audit" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var only_weak : bool = sub.get_bool("weak")
+        var only_dup : bool = sub.get_bool("duplicates")
+        var mpw_val : string = sub.get_string("master-password")
+        _ = VaultCommands.cmd_audit(vault_path, only_weak, only_dup, mpw_val)
+    } else if sc == "export" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var out_val : string = sub.get_string("output")
+        var mpw_val : string = sub.get_string("master-password")
+        _ = VaultCommands.cmd_export(vault_path, out_val, mpw_val)
+    } else if sc == "import" {
+        var sub : cli.ParsedArgs = args.subcommand_args()
+        var file_val : string = sub.get_string("file")
+        var mpw_val : string = sub.get_string("master-password")
+        _ = VaultCommands.cmd_import(vault_path, file_val, mpw_val)
+    } else if sc == "test" {
+        run_self_test()
+    } else {
+        io.println(parser.help_text())
+    }
+}

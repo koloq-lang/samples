@@ -1,0 +1,8 @@
+# Broker runtime configuration (Koloq guide, chapter 44)
+# Configures the actor worker pool and default call timeout for broker.
+
+[runtime.pools.actors]
+threads = 4
+
+[runtime]
+call_wait_timeout = "3s"

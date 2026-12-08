@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Password Generator & Entropy Unit Tests - Module vault
+// ===========================================================================
+
+program generator_test
+
+import test
+import vault
+
+fn test_generator_default() {
+    var cfg : vault.PasswordGeneratorConfig = vault.PasswordGeneratorConfig.default_config()
+    test.assert_eq<int32>(cfg.length, 20)
+    test.assert_true(cfg.include_upper)
+    test.assert_true(cfg.include_lower)
+    test.assert_true(cfg.include_digits)
+    test.assert_true(cfg.include_symbols)
+    test.assert_false(cfg.avoid_ambiguous)
+
+    var pw : string = vault.PasswordGenerator.generate(cfg)
+    test.assert_eq<int32>(pw.len(), 20)
+
+    var ent : float64 = vault.PasswordGenerator.evaluate_entropy(pw)
+    test.assert_true(ent > 80.0)
+    test.assert_eq<string>(vault.PasswordGenerator.entropy_label(ent), "Excellent / Military")
+}
+
+fn test_generator_digits_only() {
+    var cfg : vault.PasswordGeneratorConfig = vault.PasswordGeneratorConfig(16, false, false, true, false, false)
+    var pw : string = vault.PasswordGenerator.generate(cfg)
+    test.assert_eq<int32>(pw.len(), 16)
+
+    var i : int32 = 0
+    while i < pw.len() {
+        var ch : string = pw[i:i + 1]
+        test.assert_true(ch >= "0" and ch <= "9")
+        i = i + 1
+    }
+}
+
+fn test_generator_avoid_ambiguous() {
+    var cfg : vault.PasswordGeneratorConfig = vault.PasswordGeneratorConfig(30, true, true, true, false, true)
+    var pw : string = vault.PasswordGenerator.generate(cfg)
+    test.assert_eq<int32>(pw.len(), 30)
+
+    var i : int32 = 0
+    while i < pw.len() {
+        var ch : string = pw[i:i + 1]
+        // Excluded ambiguous characters: l, I, O, 0, 1
+        test.assert_false(ch == "l" or ch == "I" or ch == "O" or ch == "0" or ch == "1")
+        i = i + 1
+    }
+}
+
+fn test_entropy_evaluation() {
+    var weak : string = "123456"
+    var weak_ent : float64 = vault.PasswordGenerator.evaluate_entropy(weak)
+    test.assert_true(weak_ent < 40.0)
+    test.assert_eq<string>(vault.PasswordGenerator.entropy_label(weak_ent), "Very weak")
+
+    var strong : string = "Xk9#mQ2!vL7$pZ4@wR1*"
+    var strong_ent : float64 = vault.PasswordGenerator.evaluate_entropy(strong)
+    test.assert_true(strong_ent > 100.0)
+    test.assert_eq<string>(vault.PasswordGenerator.entropy_label(strong_ent), "Excellent / Military")
+}
+
+fn test_diceware_passphrase() {
+    var words : array<string, 0> = vault.DicewareGenerator.embedded_words()
+    test.assert_true(words.len() >= 256)
+
+    var phrase : string = vault.DicewareGenerator.generate_passphrase(6, "-", true, words)
+    test.assert_true(phrase.len() > 10)
+
+    var parts : array<string, 0> = phrase.split("-")
+    test.assert_eq<int32>(parts.len(), 6)
+
+    var i : int32 = 0
+    while i < parts.len() {
+        var w : string = parts[i]
+        test.assert_true(w.len() > 0)
+        var first : string = w[0:1]
+        test.assert_true(first == first.upper())
+        i = i + 1
+    }
+
+    var entropy : float64 = vault.DicewareGenerator.evaluate_passphrase_entropy(6, words.len())
+    test.assert_true(entropy >= 48.0) // 6 * 8 = 48 bits minimum for 256 words
+}
+
+fn test_token_generation() {
+    var hex_tok : string = vault.PasswordGenerator.generate_token(16, "hex")
+    test.assert_eq<int32>(hex_tok.len(), 32)
+
+    var b64_tok : string = vault.PasswordGenerator.generate_token(24, "base64")
+    test.assert_true(b64_tok.len() >= 32)
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("generator_default", test_generator_default)
+    runner.add("generator_digits_only", test_generator_digits_only)
+    runner.add("generator_avoid_ambiguous", test_generator_avoid_ambiguous)
+    runner.add("entropy_evaluation", test_entropy_evaluation)
+    runner.add("diceware_passphrase", test_diceware_passphrase)
+    runner.add("token_generation", test_token_generation)
+    return runner.run_and_report()
+}

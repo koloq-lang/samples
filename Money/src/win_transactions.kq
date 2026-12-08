@@ -1,0 +1,457 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Account transactions window (interactive tui.Table component)
+// ===========================================================================
+
+program money
+
+import tui
+import term
+
+class TxRowItem {
+    var id : string
+    var date : string
+    var payee : string
+    var category : string
+    var amount_str : string
+    var amount_val : float64
+    var reconciled : bool
+
+    fn init(id : string, date : string, payee : string, cat : string, amt_str : string, amt_val : float64, rec : bool) var {
+        self.id = id
+        self.date = date
+        self.payee = payee
+        self.category = cat
+        self.amount_str = amt_str
+        self.amount_val = amt_val
+        self.reconciled = rec
+    }
+}
+
+class TransactionsView extends tui.Widget {
+    var table : tui.Table
+    var transactions : array<TxRowItem, 0>
+    var current_account_id : string
+    var wallet_doc : WalletDocument
+    var has_wallet : bool
+    var account_name : string
+    var account_currency : string
+    var total_balance : string
+    var cleared_balance : string
+    var diff_balance : string
+    var desk : tui.Desktop
+    var i18n : I18n
+    var has_context : bool
+
+    fn init() var {
+        super.init(true)
+        self.has_wallet = false
+        self.has_context = false
+        self.current_account_id = "acc_01"
+        self.account_name = "Main Checking Account"
+        self.account_currency = "EUR"
+        self.total_balance = "1 994.50 €"
+        self.cleared_balance = "2 107.50 €"
+        self.diff_balance = "-113.00 €"
+
+        var headers : array<string, 0> = ["Date", "Payee / Description", "Category", "Amount", "C"]
+        var widths : array<tui.Constraint, 0> = [
+            tui.Constraint.fixed(12),
+            tui.Constraint.fill(1),
+            tui.Constraint.fixed(20),
+            tui.Constraint.fixed(16),
+            tui.Constraint.fixed(5)
+        ]
+
+        self.table = tui.Table(headers, widths)
+        self.table.set_column_alignment(0, tui.Alignment.CENTER)
+        self.table.set_column_alignment(1, tui.Alignment.LEFT)
+        self.table.set_column_alignment(2, tui.Alignment.LEFT)
+        self.table.set_column_alignment(3, tui.Alignment.RIGHT)
+        self.table.set_column_alignment(4, tui.Alignment.CENTER)
+        self.table.set_column_separator("│")
+
+        var sel_st : tui.Style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        self.table.set_selected_style(sel_st)
+        self.table.set_sort(0, false) // Default sort: date, most recent first
+
+        self.load_defaults()
+    }
+
+    fn set_context(desk : tui.Desktop, var wallet : WalletDocument, i18n : I18n) var {
+        self.desk = desk
+        self.wallet_doc = wallet
+        self.has_wallet = true
+        self.i18n = i18n
+        self.has_context = true
+    }
+
+    fn load_from_wallet(var wallet : WalletDocument, account_id : string, i18n : I18n) var {
+        self.wallet_doc = wallet
+        self.has_wallet = true
+        self.i18n = i18n
+        self.current_account_id = account_id
+
+        var acc : Account = wallet.get_account_by_id(account_id)
+        if acc.id != "" {
+            self.account_name = acc.name
+            self.account_currency = acc.currency
+        }
+
+        var tot_val : float64 = wallet.compute_account_balance(account_id)
+        var clr_val : float64 = wallet.compute_account_cleared_balance(account_id)
+        var diff_val : float64 = tot_val - clr_val
+
+        self.total_balance = self.i18n.format_currency(tot_val, self.account_currency)
+        self.cleared_balance = self.i18n.format_currency(clr_val, self.account_currency)
+        self.diff_balance = self.i18n.format_currency(diff_val, self.account_currency)
+
+        self.transactions = []
+        var i : int32 = 0
+        while i < wallet.transactions.len() {
+            var t : Transaction = wallet.transactions[i]
+            if t.account_id == account_id {
+                var cat : Category = wallet.get_category_by_id(t.category_id)
+                var cat_lbl : string = cat.name
+                if cat_lbl == "" { cat_lbl = t.category_id }
+
+                var amt_display : string = self.i18n.format_currency_signed(t.amount, self.account_currency)
+
+                self.transactions.append(TxRowItem(t.id, t.date, t.payee, cat_lbl, amt_display, t.amount, t.reconciled))
+            }
+            i = i + 1
+        }
+
+        // Sort by date, most recent first
+        var s_i : int32 = 0
+        while s_i < self.transactions.len() {
+            var s_j : int32 = s_i + 1
+            while s_j < self.transactions.len() {
+                if self.transactions[s_j].date > self.transactions[s_i].date {
+                    var tmp_t : TxRowItem = self.transactions[s_i]
+                    self.transactions[s_i] = self.transactions[s_j]
+                    self.transactions[s_j] = tmp_t
+                }
+                s_j = s_j + 1
+            }
+            s_i = s_i + 1
+        }
+
+        self.refresh_table_rows()
+        self.update_headers(i18n)
+        self.is_dirty = true
+    }
+
+    fn load_defaults() var {
+        self.transactions = []
+        self.transactions.append(TxRowItem("tx_05", "2026-10-07", "Restaurant Le Bistro", "Leisure", "-48.00 €", -48.0, false))
+        self.transactions.append(TxRowItem("tx_04", "2026-10-05", "October Rent", "Housing", "-950.00 €", -950.0, true))
+        self.transactions.append(TxRowItem("tx_03", "2026-10-04", "Total Gas Station", "Fuel", "-65.00 €", -65.0, false))
+        self.transactions.append(TxRowItem("tx_02", "2026-10-02", "Central Supermarket", "Groceries", "-142.50 €", -142.5, true))
+        self.transactions.append(TxRowItem("tx_01", "2026-10-01", "Monthly Salary", "Salary", "+3,200.00 €", 3200.0, true))
+
+        self.refresh_table_rows()
+    }
+
+    fn refresh_table_rows() var {
+        var saved_idx : int32 = self.table.selected_index
+        self.table.clear()
+        var i : int32 = 0
+        while i < self.transactions.len() {
+            var tx : TxRowItem = self.transactions[i]
+            var rec_str : string = "[ ]"
+            if tx.reconciled { rec_str = "[X]" }
+            var row : array<string, 0> = [tx.date, tx.payee, tx.category, tx.amount_str, rec_str]
+            self.table.add_row_with_tag(row, tx.id)
+            i = i + 1
+        }
+        self.table.set_selected_index(saved_idx)
+    }
+
+    fn toggle_selected_reconciled() var {
+        var tx_id : string = self.table.get_selected_tag()
+        if tx_id.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.transactions.len() {
+            tx_id = self.transactions[self.table.selected_index].id
+        }
+        if tx_id.len() > 0 and self.has_wallet {
+            var new_rec : bool = false
+            var ti : int32 = 0
+            while ti < self.wallet_doc.transactions.len() {
+                var t : Transaction = self.wallet_doc.transactions[ti]
+                if t.id == tx_id {
+                    t.reconciled = not t.reconciled
+                    new_rec = t.reconciled
+                    self.wallet_doc.is_dirty = true
+                    break
+                }
+                ti = ti + 1
+            }
+
+            var si : int32 = 0
+            while si < self.transactions.len() {
+                if self.transactions[si].id == tx_id {
+                    self.transactions[si].reconciled = new_rec
+                    break
+                }
+                si = si + 1
+            }
+
+            var tot_val : float64 = self.wallet_doc.compute_account_balance(self.current_account_id)
+            var clr_val : float64 = self.wallet_doc.compute_account_cleared_balance(self.current_account_id)
+            var diff_val : float64 = tot_val - clr_val
+
+            self.total_balance = self.i18n.format_currency(tot_val, self.account_currency)
+            self.cleared_balance = self.i18n.format_currency(clr_val, self.account_currency)
+            self.diff_balance = self.i18n.format_currency(diff_val, self.account_currency)
+
+            var rec_str : string = "[ ]"
+            if new_rec { rec_str = "[X]" }
+            self.table.set_cell(self.table.selected_index, 4, rec_str)
+            self.is_dirty = true
+        }
+    }
+
+    fn update_headers(i18n : I18n) var {
+        var headers : array<string, 0> = [
+            i18n.t("th.date"),
+            i18n.t("th.payee"),
+            i18n.t("th.category"),
+            i18n.t("th.amount"),
+            i18n.t("th.cleared_flag")
+        ]
+        self.table.set_headers(headers)
+        self.is_dirty = true
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var title_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var total_style : tui.Style = tui.Style(tui.Color.indexed(18), bg_col).bold()
+        var total_val_style : tui.Style = tui.Style(tui.Color.indexed(28), bg_col).bold()
+        var hotkey_bracket_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+
+        // 1. Fill the background
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 1
+        var max_w : int32 = area.width - 2
+        if max_w <= 0 { return }
+
+        // 2. Title with the account name and currency
+        var op_title : string = "Account Operations: "
+        if self.has_context { op_title = self.i18n.t("tx.operations_title") }
+        var header_title : string = "=== " + op_title + self.account_name + " [" + self.account_currency + "] ==="
+        buf.set_string(start_x, area.y, header_title, title_style, max_w)
+
+        // 3. Standard tui.Table
+        var table_rect : tui.Rect = tui.Rect(start_x, area.y + 2, max_w, area.height - 5)
+        if table_rect.height > 0 and table_rect.width > 0 {
+            self.table.render(table_rect, buf)
+        }
+
+        // 4. Financial summary line (reconciliation)
+        if area.height >= 4 {
+            var total_y : int32 = area.y + area.height - 2
+            var lbl_tot : string = "Total: "
+            var lbl_clr : string = "Cleared: "
+            var lbl_diff : string = "Diff: "
+            if self.has_context {
+                lbl_tot = self.i18n.t("acc.total")
+                lbl_clr = self.i18n.t("tx.summary.cleared")
+                lbl_diff = self.i18n.t("tx.summary.diff")
+            }
+            if max_w >= 52 {
+                var summary_txt : string = lbl_tot + self.total_balance + " │ " + lbl_clr + self.cleared_balance + " (" + lbl_diff + self.diff_balance + ")"
+                buf.set_string(start_x, total_y, summary_txt, total_style, max_w)
+            } else {
+                buf.set_string(start_x, total_y, lbl_tot + self.total_balance + " │ " + lbl_clr + self.cleared_balance, total_val_style, max_w)
+            }
+        }
+
+        // 5. Command bar, adapted to the width
+        if area.height >= 3 {
+            var cmd_y : int32 = area.y + area.height - 1
+            var end_x : int32 = area.x + area.width - 1
+            var cur_c : int32 = start_x
+
+            // [Space] Reconcile
+            var k_sp : string = "[Space]"
+            if self.has_context { k_sp = self.i18n.t("cmd.key_space") }
+            if cur_c + k_sp.len() <= end_x {
+                buf.set_string(cur_c, cmd_y, k_sp, hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + k_sp.len()
+                var lbl_sp : string = " Reconcile  "
+                if self.has_context { lbl_sp = " " + self.i18n.t("cmd.reconcile") + "  " }
+                if max_w < 44 { lbl_sp = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_sp, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_sp.len()
+            }
+
+            // [+] New
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[+]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_ins : string = " New  "
+                if self.has_context { lbl_ins = " " + self.i18n.t("cmd.new") + "  " }
+                if max_w < 50 { lbl_ins = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_ins, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_ins.len()
+            }
+
+            // [Del] Delete
+            var k_del : string = "[Del]"
+            if self.has_context { k_del = self.i18n.t("cmd.key_del") }
+            if cur_c + k_del.len() <= end_x {
+                buf.set_string(cur_c, cmd_y, k_del, hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + k_del.len()
+                var lbl_del : string = " Delete  "
+                if self.has_context { lbl_del = " " + self.i18n.t("cmd.delete") + "  " }
+                if max_w < 50 { lbl_del = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_del, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_del.len()
+            }
+
+            // [Enter] Details
+            if cur_c + 7 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[Enter]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 7
+                var lbl_det : string = " Details"
+                if self.has_context { lbl_det = " " + self.i18n.t("cmd.details") }
+                if cur_c + lbl_det.len() <= end_x {
+                    buf.set_string(cur_c, cmd_y, lbl_det, default_style, end_x - cur_c)
+                }
+            }
+        }
+    }
+
+    fn open_new_transaction_dialog() var {
+        if not self.has_context { return }
+        var dlg : TransactionDialogWindow = TransactionDialogWindow.create(
+            self.desk,
+            self.wallet_doc,
+            self.i18n,
+            true,
+            Transaction("", self.current_account_id, "2026-10-13", "", "", "", 0.0, "EXPENSE", false, "")
+        )
+        self.desk.add_window(dlg.win)
+        self.desk.bring_to_front(dlg.win)
+    }
+
+    fn open_edit_transaction_dialog() var {
+        if not self.has_context { return }
+        var tx_id : string = self.table.get_selected_tag()
+        if tx_id.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.transactions.len() {
+            tx_id = self.transactions[self.table.selected_index].id
+        }
+        if tx_id.len() > 0 {
+            var tx : Transaction = self.wallet_doc.get_transaction_by_id(tx_id)
+            if tx.id != "" {
+                var dlg : TransactionDialogWindow = TransactionDialogWindow.create(
+                    self.desk,
+                    self.wallet_doc,
+                    self.i18n,
+                    false,
+                    tx
+                )
+                self.desk.add_window(dlg.win)
+                self.desk.bring_to_front(dlg.win)
+            }
+        }
+    }
+
+    fn trigger_delete() var {
+        if not self.has_context { return }
+        var tx_id : string = self.table.get_selected_tag()
+        if tx_id.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.transactions.len() {
+            tx_id = self.transactions[self.table.selected_index].id
+        }
+        if tx_id.len() > 0 {
+            var tx : Transaction = self.wallet_doc.get_transaction_by_id(tx_id)
+            if tx.id != "" {
+                var confirm_dlg : ConfirmDeleteTransactionDialogWindow = ConfirmDeleteTransactionDialogWindow.create(
+                    self.desk,
+                    self.wallet_doc,
+                    self.i18n,
+                    tx.id,
+                    tx.payee + " (" + self.i18n.format_currency(tx.amount, self.account_currency) + ")"
+                )
+                self.desk.add_window(confirm_dlg.win)
+                self.desk.bring_to_front(confirm_dlg.win)
+            }
+        }
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if (ev.key == term.Key.CHAR and ev.ch == ' ') or ev.ch == 'p' or ev.ch == 'P' {
+                self.toggle_selected_reconciled()
+                return true
+            } else if (ev.key == term.Key.CHAR and (ev.ch == '+' or ev.ch == 'a' or ev.ch == 'A' or ev.ch == 'n' or ev.ch == 'N')) or ev.key == term.Key.INSERT {
+                self.open_new_transaction_dialog()
+                return true
+            } else if ev.key == term.Key.DELETE or (ev.key == term.Key.CHAR and (ev.ch == 's' or ev.ch == 'S')) {
+                self.trigger_delete()
+                return true
+            } else if ev.key == term.Key.ENTER {
+                self.open_edit_transaction_dialog()
+                return true
+            }
+        }
+
+        if self.table.handle_event(ev) {
+            if self.table.is_activated {
+                self.table.is_activated = false
+                self.open_edit_transaction_dialog()
+            }
+            self.is_dirty = true
+            return true
+        }
+        return false
+    }
+}
+
+class TransactionsWindow {
+    var win : tui.Window
+    var view : TransactionsView
+
+    fn init() var {
+        self.win = tui.Window("", tui.Rect(2, 2, 94, 20))
+        self.view = TransactionsView()
+        self.win.set_content(cast<tui.Widget>(self.view))
+    }
+
+    fn set_context(desk : tui.Desktop, var wallet : WalletDocument, i18n : I18n) var {
+        self.view.set_context(desk, wallet, i18n)
+    }
+
+    fn set_account(name : string, currency : string, i18n : I18n) var {
+        self.view.account_name = name
+        self.view.account_currency = currency
+        self.update_text(i18n)
+    }
+
+    fn load_from_wallet(var wallet : WalletDocument, account_id : string, i18n : I18n) var {
+        self.view.load_from_wallet(wallet, account_id, i18n)
+        self.update_text(i18n)
+    }
+
+    fn update_text(i18n : I18n) var {
+        self.view.i18n = i18n
+        self.win.title = i18n.t("win.ledger.title") + " - " + self.view.account_name
+        self.view.update_headers(i18n)
+        if self.view.has_context and self.view.current_account_id.len() > 0 {
+            self.view.load_from_wallet(self.view.wallet_doc, self.view.current_account_id, i18n)
+        }
+        self.view.is_dirty = true
+    }
+
+    static fn create(i18n : I18n) -> TransactionsWindow {
+        var w : TransactionsWindow = TransactionsWindow()
+        w.update_text(i18n)
+        return w
+    }
+}

@@ -1,0 +1,493 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Single-file persistence and JSON store (.money)
+// ===========================================================================
+
+program money
+
+import encoding.json
+import io.file
+import fs
+import resources
+import appdata
+
+class JsonHelper {
+    fn init() {}
+
+    static fn opt_string(obj : encoding.json.JsonValue, key : string, fallback : string) -> string {
+        if obj.has(key) {
+            var v : encoding.json.JsonValue = obj.get(key)
+            if v.is_string() {
+                return v.as_string()
+            }
+        }
+        return fallback
+    }
+
+    static fn opt_int(obj : encoding.json.JsonValue, key : string, fallback : int32) -> int32 {
+        if obj.has(key) {
+            var v : encoding.json.JsonValue = obj.get(key)
+            if v.is_int() {
+                return cast<int32>(v.as_int())
+            }
+        }
+        return fallback
+    }
+
+    static fn opt_float(obj : encoding.json.JsonValue, key : string, fallback : float64) -> float64 {
+        if obj.has(key) {
+            var v : encoding.json.JsonValue = obj.get(key)
+            if v.is_number() {
+                return v.as_float()
+            }
+        }
+        return fallback
+    }
+
+    static fn opt_bool(obj : encoding.json.JsonValue, key : string, fallback : bool) -> bool {
+        if obj.has(key) {
+            var v : encoding.json.JsonValue = obj.get(key)
+            if v.is_bool() {
+                return v.as_bool()
+            }
+        }
+        return fallback
+    }
+}
+
+class WalletStore {
+    fn init() {}
+
+    static fn create_default_wallet() -> WalletDocument {
+        var doc : WalletDocument = WalletDocument()
+        doc.format = "money"
+        doc.version = 1
+        doc.metadata = WalletMetadata("Personal Wallet", "EUR", "en")
+
+        // Currencies
+        doc.currencies.append(Currency("EUR", "Euro", "€", 2, "European reference currency"))
+        doc.currencies.append(Currency("USD", "US Dollar", "$", 2, "United States Dollar"))
+        doc.currencies.append(Currency("CHF", "Swiss Franc", "CHF", 2, "Swiss currency"))
+        doc.currencies.append(Currency("GBP", "British Pound", "£", 2, "British Pound Sterling"))
+
+        // Categories
+        doc.categories.append(Category("cat_salary", "Salary & Income", "INCOME", "💼", "green", "Net wages and salary"))
+        doc.categories.append(Category("cat_food", "Food & Groceries", "EXPENSE", "🛒", "yellow", "Groceries, supermarket and meals"))
+        doc.categories.append(Category("cat_housing", "Housing & Utilities", "EXPENSE", "🏠", "blue", "Rent, water, gas and electricity"))
+        doc.categories.append(Category("cat_transport", "Transport & Fuel", "EXPENSE", "🚗", "cyan", "Fuel, train, public transit"))
+        doc.categories.append(Category("cat_leisure", "Leisure & Dining", "EXPENSE", "🎟️", "magenta", "Restaurants, entertainment, travel"))
+        doc.categories.append(Category("cat_insurance", "Health & Insurance", "EXPENSE", "🛡️", "blue", "Health, auto and home insurance"))
+        doc.categories.append(Category("cat_savings", "Savings & Transfers", "TRANSFER", "🔁", "cyan", "Internal transfers to savings accounts"))
+
+        // Accounts
+        doc.accounts.append(Account("acc_01", "Main Checking Account", "CHECKING", "EUR", "💳", "cyan", "Daily checking account (BNP Paribas)", 1500.0, "2026-01-01"))
+        doc.accounts.append(Account("acc_02", "Savings Account", "SAVINGS", "EUR", "🏦", "green", "Emergency and precaution fund (3.0%)", 10500.0, "2025-06-15"))
+        doc.accounts.append(Account("acc_03", "Investment Portfolio", "INVESTMENT", "EUR", "📈", "blue", "Long-term investments and ETFs", 7500.0, "2025-09-01"))
+        doc.accounts.append(Account("acc_04", "Travel Credit Card", "CREDIT_CARD", "USD", "💳", "yellow", "No-fee foreign currency spending", 670.0, "2026-02-10"))
+
+        // Transactions
+        doc.transactions.append(Transaction("tx_001", "acc_01", "2026-10-01", "Employer Corp", "Monthly net salary", "cat_salary", 3200.0, "INCOME", true, ""))
+        doc.transactions.append(Transaction("tx_002", "acc_01", "2026-10-02", "Landlord - Rent", "Monthly apartment rent", "cat_housing", -950.0, "EXPENSE", true, ""))
+        doc.transactions.append(Transaction("tx_003", "acc_01", "2026-10-03", "Organic Supermarket", "Weekly grocery shopping", "cat_food", -142.50, "EXPENSE", true, ""))
+        doc.transactions.append(Transaction("tx_004", "acc_01", "2026-10-04", "Total Gas Station", "Unleaded fuel refill", "cat_transport", -78.0, "EXPENSE", false, ""))
+        doc.transactions.append(Transaction("tx_005", "acc_01", "2026-10-05", "Le Petit Chef Restaurant", "Dinner with colleagues", "cat_leisure", -35.0, "EXPENSE", false, ""))
+        doc.transactions.append(Transaction("tx_006", "acc_01", "2026-10-06", "Central Pharmacy", "Medications and care", "cat_insurance", -24.80, "EXPENSE", true, ""))
+        doc.transactions.append(Transaction("tx_007", "acc_01", "2026-10-07", "Artisan Bakery", "Breads and pastries", "cat_food", -12.40, "EXPENSE", true, ""))
+        doc.transactions.append(Transaction("tx_008", "acc_01", "2026-10-08", "Auto Savings Transfer", "Monthly transfer to Savings", "cat_savings", -500.0, "TRANSFER", true, "acc_02"))
+        doc.transactions.append(Transaction("tx_009", "acc_02", "2026-10-08", "Auto Savings Transfer", "Monthly transfer from Checking", "cat_savings", 500.0, "TRANSFER", true, "acc_01"))
+
+        // Scheduled transactions
+        doc.scheduled_transactions.append(ScheduledTransaction("sch_001", "acc_01", "Landlord - Rent", "Primary residence rent", "cat_housing", -950.0, "EXPENSE", "2026-01-05", "MONTHLY", 1, 5, "2026-11-05", "", false))
+        doc.scheduled_transactions.append(ScheduledTransaction("sch_002", "acc_01", "Health Insurance", "Quarterly health coverage", "cat_insurance", -180.0, "EXPENSE", "2026-01-10", "QUARTERLY", 3, 10, "2026-10-10", "", false))
+        doc.scheduled_transactions.append(ScheduledTransaction("sch_003", "acc_01", "Fiber Internet Provider", "High-speed broadband internet", "cat_housing", -39.99, "EXPENSE", "2026-01-25", "MONTHLY", 1, 25, "2026-10-25", "", false))
+        doc.scheduled_transactions.append(ScheduledTransaction("sch_004", "acc_01", "Mobile Phone Operator", "5G mobile plan", "cat_housing", -19.99, "EXPENSE", "2026-01-28", "MONTHLY", 1, 28, "2026-11-28", "", false))
+        doc.scheduled_transactions.append(ScheduledTransaction("sch_005", "acc_01", "Tax Administration", "Annual property tax", "cat_housing", -850.0, "EXPENSE", "2026-01-15", "ANNUAL", 12, 15, "2027-01-15", "", false))
+
+        // Budgets
+        doc.budgets.append(Budget("bgt_001", "cat_food", "MONTHLY", 600.0, 80))
+        doc.budgets.append(Budget("bgt_002", "cat_leisure", "MONTHLY", 250.0, 80))
+        doc.budgets.append(Budget("bgt_003", "cat_transport", "MONTHLY", 180.0, 80))
+        doc.budgets.append(Budget("bgt_004", "cat_housing", "MONTHLY", 1100.0, 90))
+
+        // Reports
+        doc.reports.append(Report("rep_001", "Monthly Expenses by Category", "EXPENSE_BY_CATEGORY", "CURRENT_MONTH"))
+        doc.reports.append(Report("rep_002", "Cash Flow Income vs Expense", "INCOME_VS_EXPENSE", "CURRENT_MONTH"))
+
+        return doc
+    }
+
+    static fn parse_json(json_text : string) -> WalletDocument {
+        var root : encoding.json.JsonValue = encoding.json.parse(json_text)
+        var doc : WalletDocument = WalletDocument()
+
+        doc.format = JsonHelper.opt_string(root, "format", "money")
+        doc.version = JsonHelper.opt_int(root, "version", 1)
+
+        // Metadata
+        if root.has("metadata") {
+            var meta_obj : encoding.json.JsonValue = root.get("metadata")
+            doc.metadata = WalletMetadata(
+                JsonHelper.opt_string(meta_obj, "title", "Personal Wallet"),
+                JsonHelper.opt_string(meta_obj, "base_currency", "EUR"),
+                JsonHelper.opt_string(meta_obj, "language", "en")
+            )
+            doc.metadata.created_at = JsonHelper.opt_string(meta_obj, "created_at", "")
+            doc.metadata.updated_at = JsonHelper.opt_string(meta_obj, "updated_at", "")
+        }
+
+        // Currencies
+        if root.has("currencies") {
+            var cur_arr : encoding.json.JsonValue = root.get("currencies")
+            var i : int32 = 0
+            while i < cur_arr.len() {
+                var c : encoding.json.JsonValue = cur_arr.at(i)
+                doc.currencies.append(Currency(
+                    JsonHelper.opt_string(c, "code", ""),
+                    JsonHelper.opt_string(c, "name", ""),
+                    JsonHelper.opt_string(c, "symbol", ""),
+                    JsonHelper.opt_int(c, "decimals", 2),
+                    JsonHelper.opt_string(c, "description", "")
+                ))
+                i = i + 1
+            }
+        }
+
+        // Categories
+        if root.has("categories") {
+            var cat_arr : encoding.json.JsonValue = root.get("categories")
+            var i : int32 = 0
+            while i < cat_arr.len() {
+                var c : encoding.json.JsonValue = cat_arr.at(i)
+                doc.categories.append(Category(
+                    JsonHelper.opt_string(c, "id", ""),
+                    JsonHelper.opt_string(c, "name", ""),
+                    JsonHelper.opt_string(c, "kind", "EXPENSE"),
+                    JsonHelper.opt_string(c, "icon", "📁"),
+                    JsonHelper.opt_string(c, "color", "white"),
+                    JsonHelper.opt_string(c, "description", "")
+                ))
+                i = i + 1
+            }
+        }
+
+        // Accounts
+        if root.has("accounts") {
+            var acc_arr : encoding.json.JsonValue = root.get("accounts")
+            var i : int32 = 0
+            while i < acc_arr.len() {
+                var a : encoding.json.JsonValue = acc_arr.at(i)
+                doc.accounts.append(Account(
+                    JsonHelper.opt_string(a, "id", ""),
+                    JsonHelper.opt_string(a, "name", ""),
+                    JsonHelper.opt_string(a, "type", "CHECKING"),
+                    JsonHelper.opt_string(a, "currency", "EUR"),
+                    JsonHelper.opt_string(a, "icon", "💳"),
+                    JsonHelper.opt_string(a, "color", "cyan"),
+                    JsonHelper.opt_string(a, "description", ""),
+                    JsonHelper.opt_float(a, "initial_balance", 0.0),
+                    JsonHelper.opt_string(a, "opening_date", "")
+                ))
+                i = i + 1
+            }
+        }
+
+        // Transactions
+        if root.has("transactions") {
+            var tx_arr : encoding.json.JsonValue = root.get("transactions")
+            var i : int32 = 0
+            while i < tx_arr.len() {
+                var t : encoding.json.JsonValue = tx_arr.at(i)
+                doc.transactions.append(Transaction(
+                    JsonHelper.opt_string(t, "id", ""),
+                    JsonHelper.opt_string(t, "account_id", ""),
+                    JsonHelper.opt_string(t, "date", ""),
+                    JsonHelper.opt_string(t, "payee", ""),
+                    JsonHelper.opt_string(t, "description", ""),
+                    JsonHelper.opt_string(t, "category_id", ""),
+                    JsonHelper.opt_float(t, "amount", 0.0),
+                    JsonHelper.opt_string(t, "kind", "EXPENSE"),
+                    JsonHelper.opt_bool(t, "reconciled", false),
+                    JsonHelper.opt_string(t, "transfer_account_id", "")
+                ))
+                i = i + 1
+            }
+        }
+
+        // Scheduled transactions
+        if root.has("scheduled_transactions") {
+            var sch_arr : encoding.json.JsonValue = root.get("scheduled_transactions")
+            var i : int32 = 0
+            while i < sch_arr.len() {
+                var s : encoding.json.JsonValue = sch_arr.at(i)
+                doc.scheduled_transactions.append(ScheduledTransaction(
+                    JsonHelper.opt_string(s, "id", ""),
+                    JsonHelper.opt_string(s, "account_id", ""),
+                    JsonHelper.opt_string(s, "payee", ""),
+                    JsonHelper.opt_string(s, "description", ""),
+                    JsonHelper.opt_string(s, "category_id", ""),
+                    JsonHelper.opt_float(s, "amount", 0.0),
+                    JsonHelper.opt_string(s, "kind", "EXPENSE"),
+                    JsonHelper.opt_string(s, "start_date", ""),
+                    JsonHelper.opt_string(s, "recurrence_type", "MONTHLY"),
+                    JsonHelper.opt_int(s, "recurrence_interval", 1),
+                    JsonHelper.opt_int(s, "day_of_month", 1),
+                    JsonHelper.opt_string(s, "next_due_date", ""),
+                    JsonHelper.opt_string(s, "end_date", ""),
+                    JsonHelper.opt_bool(s, "auto_post", false)
+                ))
+                i = i + 1
+            }
+        }
+
+        // Budgets
+        if root.has("budgets") {
+            var bgt_arr : encoding.json.JsonValue = root.get("budgets")
+            var i : int32 = 0
+            while i < bgt_arr.len() {
+                var b : encoding.json.JsonValue = bgt_arr.at(i)
+                doc.budgets.append(Budget(
+                    JsonHelper.opt_string(b, "id", ""),
+                    JsonHelper.opt_string(b, "category_id", ""),
+                    JsonHelper.opt_string(b, "period", "MONTHLY"),
+                    JsonHelper.opt_float(b, "amount_limit", 0.0),
+                    JsonHelper.opt_int(b, "alert_threshold_percent", 80)
+                ))
+                i = i + 1
+            }
+        }
+
+        // Reports
+        if root.has("reports") {
+            var rep_arr : encoding.json.JsonValue = root.get("reports")
+            var i : int32 = 0
+            while i < rep_arr.len() {
+                var r : encoding.json.JsonValue = rep_arr.at(i)
+                doc.reports.append(Report(
+                    JsonHelper.opt_string(r, "id", ""),
+                    JsonHelper.opt_string(r, "name", ""),
+                    JsonHelper.opt_string(r, "type", "EXPENSE_BY_CATEGORY"),
+                    JsonHelper.opt_string(r, "period", "CURRENT_MONTH")
+                ))
+                i = i + 1
+            }
+        }
+
+        return doc
+    }
+
+    static fn to_json(doc : WalletDocument) -> encoding.json.JsonValue {
+        var root : encoding.json.JsonValue = encoding.json.json_object()
+        root.set("format", encoding.json.json_string(doc.format))
+        root.set("version", encoding.json.json_int(cast<int64>(doc.version)))
+
+        // Metadata
+        var meta : encoding.json.JsonValue = encoding.json.json_object()
+        meta.set("title", encoding.json.json_string(doc.metadata.title))
+        meta.set("created_at", encoding.json.json_string(doc.metadata.created_at))
+        meta.set("updated_at", encoding.json.json_string(doc.metadata.updated_at))
+        meta.set("base_currency", encoding.json.json_string(doc.metadata.base_currency))
+        meta.set("language", encoding.json.json_string(doc.metadata.language))
+        root.set("metadata", meta)
+
+        // Currencies
+        var cur_arr : encoding.json.JsonValue = encoding.json.json_array()
+        var ci : int32 = 0
+        while ci < doc.currencies.len() {
+            var c : Currency = doc.currencies[ci]
+            var c_obj : encoding.json.JsonValue = encoding.json.json_object()
+            c_obj.set("code", encoding.json.json_string(c.code))
+            c_obj.set("name", encoding.json.json_string(c.name))
+            c_obj.set("symbol", encoding.json.json_string(c.symbol))
+            c_obj.set("decimals", encoding.json.json_int(cast<int64>(c.decimals)))
+            c_obj.set("description", encoding.json.json_string(c.description))
+            cur_arr.push(c_obj)
+            ci = ci + 1
+        }
+        root.set("currencies", cur_arr)
+
+        // Categories
+        var cat_arr : encoding.json.JsonValue = encoding.json.json_array()
+        var cti : int32 = 0
+        while cti < doc.categories.len() {
+            var cat : Category = doc.categories[cti]
+            var cat_obj : encoding.json.JsonValue = encoding.json.json_object()
+            cat_obj.set("id", encoding.json.json_string(cat.id))
+            cat_obj.set("name", encoding.json.json_string(cat.name))
+            cat_obj.set("kind", encoding.json.json_string(cat.kind))
+            cat_obj.set("icon", encoding.json.json_string(cat.icon))
+            cat_obj.set("color", encoding.json.json_string(cat.color))
+            cat_obj.set("description", encoding.json.json_string(cat.description))
+            cat_arr.push(cat_obj)
+            cti = cti + 1
+        }
+        root.set("categories", cat_arr)
+
+        // Accounts
+        var acc_arr : encoding.json.JsonValue = encoding.json.json_array()
+        var ai : int32 = 0
+        while ai < doc.accounts.len() {
+            var a : Account = doc.accounts[ai]
+            var a_obj : encoding.json.JsonValue = encoding.json.json_object()
+            a_obj.set("id", encoding.json.json_string(a.id))
+            a_obj.set("name", encoding.json.json_string(a.name))
+            a_obj.set("type", encoding.json.json_string(a.kind))
+            a_obj.set("currency", encoding.json.json_string(a.currency))
+            a_obj.set("icon", encoding.json.json_string(a.icon))
+            a_obj.set("color", encoding.json.json_string(a.color))
+            a_obj.set("description", encoding.json.json_string(a.description))
+            a_obj.set("initial_balance", encoding.json.json_float(a.initial_balance))
+            a_obj.set("opening_date", encoding.json.json_string(a.opening_date))
+            acc_arr.push(a_obj)
+            ai = ai + 1
+        }
+        root.set("accounts", acc_arr)
+
+        // Transactions
+        var tx_arr : encoding.json.JsonValue = encoding.json.json_array()
+        var ti : int32 = 0
+        while ti < doc.transactions.len() {
+            var t : Transaction = doc.transactions[ti]
+            var t_obj : encoding.json.JsonValue = encoding.json.json_object()
+            t_obj.set("id", encoding.json.json_string(t.id))
+            t_obj.set("account_id", encoding.json.json_string(t.account_id))
+            t_obj.set("date", encoding.json.json_string(t.date))
+            t_obj.set("payee", encoding.json.json_string(t.payee))
+            t_obj.set("description", encoding.json.json_string(t.description))
+            t_obj.set("category_id", encoding.json.json_string(t.category_id))
+            t_obj.set("amount", encoding.json.json_float(t.amount))
+            t_obj.set("kind", encoding.json.json_string(t.kind))
+            t_obj.set("reconciled", encoding.json.json_bool(t.reconciled))
+            t_obj.set("transfer_account_id", encoding.json.json_string(t.transfer_account_id))
+            tx_arr.push(t_obj)
+            ti = ti + 1
+        }
+        root.set("transactions", tx_arr)
+
+        // Scheduled
+        var sch_arr : encoding.json.JsonValue = encoding.json.json_array()
+        var si : int32 = 0
+        while si < doc.scheduled_transactions.len() {
+            var s : ScheduledTransaction = doc.scheduled_transactions[si]
+            var s_obj : encoding.json.JsonValue = encoding.json.json_object()
+            s_obj.set("id", encoding.json.json_string(s.id))
+            s_obj.set("account_id", encoding.json.json_string(s.account_id))
+            s_obj.set("payee", encoding.json.json_string(s.payee))
+            s_obj.set("description", encoding.json.json_string(s.description))
+            s_obj.set("category_id", encoding.json.json_string(s.category_id))
+            s_obj.set("amount", encoding.json.json_float(s.amount))
+            s_obj.set("kind", encoding.json.json_string(s.kind))
+            s_obj.set("start_date", encoding.json.json_string(s.start_date))
+            s_obj.set("recurrence_type", encoding.json.json_string(s.recurrence_type))
+            s_obj.set("recurrence_interval", encoding.json.json_int(cast<int64>(s.recurrence_interval)))
+            s_obj.set("day_of_month", encoding.json.json_int(cast<int64>(s.day_of_month)))
+            s_obj.set("next_due_date", encoding.json.json_string(s.next_due_date))
+            s_obj.set("end_date", encoding.json.json_string(s.end_date))
+            s_obj.set("auto_post", encoding.json.json_bool(s.auto_post))
+            sch_arr.push(s_obj)
+            si = si + 1
+        }
+        root.set("scheduled_transactions", sch_arr)
+
+        // Budgets
+        var bgt_arr : encoding.json.JsonValue = encoding.json.json_array()
+        var bi : int32 = 0
+        while bi < doc.budgets.len() {
+            var b : Budget = doc.budgets[bi]
+            var b_obj : encoding.json.JsonValue = encoding.json.json_object()
+            b_obj.set("id", encoding.json.json_string(b.id))
+            b_obj.set("category_id", encoding.json.json_string(b.category_id))
+            b_obj.set("period", encoding.json.json_string(b.period))
+            b_obj.set("amount_limit", encoding.json.json_float(b.amount_limit))
+            b_obj.set("alert_threshold_percent", encoding.json.json_int(cast<int64>(b.alert_threshold_percent)))
+            bgt_arr.push(b_obj)
+            bi = bi + 1
+        }
+        root.set("budgets", bgt_arr)
+
+        // Reports
+        var rep_arr : encoding.json.JsonValue = encoding.json.json_array()
+        var ri : int32 = 0
+        while ri < doc.reports.len() {
+            var r : Report = doc.reports[ri]
+            var r_obj : encoding.json.JsonValue = encoding.json.json_object()
+            r_obj.set("id", encoding.json.json_string(r.id))
+            r_obj.set("name", encoding.json.json_string(r.name))
+            r_obj.set("type", encoding.json.json_string(r.report_type))
+            r_obj.set("period", encoding.json.json_string(r.period))
+            rep_arr.push(r_obj)
+            ri = ri + 1
+        }
+        root.set("reports", rep_arr)
+
+        return root
+    }
+
+    static fn _extract_dir(path : string) -> string {
+        var i : int32 = path.len() - 1
+        while i >= 0 {
+            if path[i:i + 1] == "/" or path[i:i + 1] == "\\" {
+                if i == 0 {
+                    return "/"
+                }
+                return path.substring(0, i)
+            }
+            i = i - 1
+        }
+        return ""
+    }
+
+    // The user's wallet, in the application's data (appdata: ~/.local/share/money,
+    // ~/Library/Application Support/money, %APPDATA%\money\data; under koloq run,
+    // target/debug/data). At the first run it is a copy of the template the package
+    // ships (resources/default_wallet.money), which is never written.
+    static fn load_user_wallet() -> WalletDocument {
+        try {
+            var path : string = appdata.seed("money", "wallet.money", "money", "default_wallet.money")
+            return WalletStore.load_from_file(path)
+        } catch (e : appdata.AppDataException) {
+            // No template, or no data directory: an empty wallet, saved where it can be
+            var doc : WalletDocument = WalletStore.create_default_wallet()
+            doc.file_path = ""
+            try {
+                doc.file_path = appdata.data_path("money", "wallet.money")
+            } catch (e2 : appdata.AppDataException) {}
+            return doc
+        }
+    }
+
+    static fn load_from_file(file_path : string) -> WalletDocument {
+        var target : string = file_path
+        if not fs.exists(target) {
+            var def_doc : WalletDocument = WalletStore.create_default_wallet()
+            def_doc.file_path = file_path
+            return def_doc
+        }
+
+        var content : string = io.file.read_file(target)
+        var doc : WalletDocument = WalletStore.parse_json(content)
+        doc.file_path = target
+        doc.is_dirty = false
+        return doc
+    }
+
+    static fn save_to_file(var doc : WalletDocument, file_path : string) -> bool {
+        try {
+            var dir_name : string = WalletStore._extract_dir(file_path)
+            if dir_name.len() > 0 and not fs.exists(dir_name) {
+                try {
+                    fs.mkdir_all(dir_name)
+                } catch {}
+            }
+            var root : encoding.json.JsonValue = WalletStore.to_json(doc)
+            var json_str : string = encoding.json.stringify_pretty(root, 2)
+            // Never left half written: a temporary file, then a replace
+            fs.write_text_atomic(file_path, json_str)
+            doc.file_path = file_path
+            doc.is_dirty = false
+            return true
+        } catch {
+            return false
+        }
+    }
+}

@@ -1,0 +1,17 @@
+<div class="alert-card alert-@{ level }">
+  <h3>Alert Triggered on @{ hostname }</h3>
+  <p><strong>Metric:</strong> @{ metric_name }</p>
+  <p><strong>Current Value:</strong> @{ current_val } (Threshold: @{ threshold_val })</p>
+  <p><strong>Timestamp:</strong> @{ timestamp }</p>
+  @{ if is_critical }
+  <div class="badge-critical">ACTION REQUIRED IMMEDIATELY</div>
+  @{ else }
+  <div class="badge-warning">MONITORING WARNING</div>
+  @{ end }
+  <h4>Top Resource Consumers:</h4>
+  <ul>
+    @{ for proc in top_processes }
+    <li>PID @{ proc.pid } - @{ proc.command } (@{ proc.usage }%)</li>
+    @{ end }
+  </ul>
+</div>

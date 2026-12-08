@@ -1,0 +1,286 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Broker - Actor Topology & Supervision Engine
+// ===========================================================================
+
+module broker
+
+import os.signal
+import time
+import io
+
+export class BrokerStats {
+    var total_published : uint64
+    var total_delivered : uint64
+    var total_subscriptions : int32
+    var total_queues : int32
+    var active_clients : int32
+
+    fn init() var {
+        self.total_published = 0
+        self.total_delivered = 0
+        self.total_subscriptions = 0
+        self.total_queues = 0
+        self.active_clients = 0
+    }
+}
+
+export actor class BrokerCoordinator extends Actor {
+    private var router : TopicRouter
+    private var queues : map<string, MessageQueue>
+    private var inboxes : map<string, array<Frame, 0>>
+    private var stats_published : uint64
+    private var stats_delivered : uint64
+    private var clients : array<string, 0>
+
+    override fn onStart() var {
+        self.router = TopicRouter()
+        self.queues = {}
+        self.inboxes = {}
+        self.stats_published = 0
+        self.stats_delivered = 0
+        self.clients = []
+    }
+
+    override fn onStop() var {
+        // Clean up resources on stop
+    }
+
+    override fn onRestart(reason : string) var {
+        self.router = TopicRouter()
+        self.queues = {}
+        self.inboxes = {}
+        self.clients = []
+    }
+
+    fn register_client(client_id : string) var -> bool {
+        var i : int32 = 0
+        while i < self.clients.len() {
+            if self.clients[i] == client_id {
+                return false
+            }
+            i = i + 1
+        }
+        self.clients.append(client_id)
+        self.inboxes[client_id] = []
+        return true
+    }
+
+    fn unregister_client(client_id : string) var -> int32 {
+        var new_c : array<string, 0> = []
+        var i : int32 = 0
+        while i < self.clients.len() {
+            if self.clients[i] != client_id {
+                new_c.append(self.clients[i])
+            }
+            i = i + 1
+        }
+        self.clients = new_c
+        if self.inboxes.contains(client_id) {
+            _ = self.inboxes.remove(client_id)
+        }
+
+        // Also remove from all queues
+        var q_keys : array<string, 0> = self.queues.keys()
+        var qi : int32 = 0
+        while qi < q_keys.len() {
+            var q_name : string = q_keys[qi]
+            var q_ref : MessageQueue = self.queues[q_name]
+            _ = q_ref.remove_consumer(client_id)
+            qi = qi + 1
+        }
+
+        return self.router.unsubscribe_all(client_id)
+    }
+
+    fn subscribe(pattern : string, client_id : string) var -> bool {
+        if pattern.starts_with("queue://") {
+            if not self.queues.contains(pattern) {
+                self.queues[pattern] = MessageQueue(pattern)
+            }
+            var q : MessageQueue = self.queues[pattern]
+            return q.add_consumer(client_id)
+        }
+        return self.router.subscribe(pattern, client_id)
+    }
+
+    fn unsubscribe(pattern : string, client_id : string) var -> bool {
+        if pattern.starts_with("queue://") {
+            if self.queues.contains(pattern) {
+                var q : MessageQueue = self.queues[pattern]
+                return q.remove_consumer(client_id)
+            }
+            return false
+        }
+        return self.router.unsubscribe(pattern, client_id)
+    }
+
+    fn publish(frame : Frame) var -> array<string, 0> {
+        self.stats_published = self.stats_published + 1
+
+        if frame.topic.starts_with("queue://") {
+            if not self.queues.contains(frame.topic) {
+                self.queues[frame.topic] = MessageQueue(frame.topic)
+            }
+            var q : MessageQueue = self.queues[frame.topic]
+            _ = q.enqueue(frame)
+            var target_c : string = q.next_consumer()
+            if target_c.len() > 0 {
+                self.stats_delivered = self.stats_delivered + 1
+                var res_arr : array<string, 0> = [target_c]
+                return mov res_arr
+            }
+            var empty_arr : array<string, 0> = []
+            return mov empty_arr
+        }
+
+        var subs : array<string, 0> = self.router.match_subscribers(frame.topic)
+        var si : int32 = 0
+        while si < subs.len() {
+            var sub_id : string = subs[si]
+            if self.inboxes.contains(sub_id) {
+                var inbox : array<Frame, 0> = self.inboxes[sub_id]
+                inbox.append(clone frame)
+                self.inboxes[sub_id] = inbox
+            }
+            si = si + 1
+        }
+        self.stats_delivered = self.stats_delivered + cast<uint64>(subs.len())
+        return mov subs
+    }
+
+    fn poll_queue(queue_name : string, consumer_id : string, now_ms : int64) var -> Frame {
+        if self.queues.contains(queue_name) {
+            var q : MessageQueue = self.queues[queue_name]
+            var f : Frame = q.poll(consumer_id, now_ms)
+            return mov f
+        }
+        var empty_f : Frame = Frame()
+        return mov empty_f
+    }
+
+    fn poll_client_message(client_id : string, topic_or_queue : string, now_ms : int64) var -> Frame {
+        if topic_or_queue.starts_with("queue://") {
+            if self.queues.contains(topic_or_queue) {
+                var q : MessageQueue = self.queues[topic_or_queue]
+                var f : Frame = q.poll(client_id, now_ms)
+                return mov f
+            }
+            var empty_qf : Frame = Frame()
+            return mov empty_qf
+        }
+        if self.inboxes.contains(client_id) {
+            var inbox : array<Frame, 0> = self.inboxes[client_id]
+            if inbox.len() > 0 {
+                var first_msg : Frame = inbox[0]
+                var remaining : array<Frame, 0> = []
+                var i : int32 = 1
+                while i < inbox.len() {
+                    remaining.append(inbox[i])
+                    i = i + 1
+                }
+                self.inboxes[client_id] = remaining
+                return mov first_msg
+            }
+        }
+        var empty_f2 : Frame = Frame()
+        return mov empty_f2
+    }
+
+    fn ack_queue(queue_name : string, seq : uint64) var -> bool {
+        if self.queues.contains(queue_name) {
+            var q : MessageQueue = self.queues[queue_name]
+            return q.acknowledge(seq)
+        }
+        return false
+    }
+
+    fn check_queue_timeouts(now_ms : int64) var -> int32 {
+        var total_requeued : int32 = 0
+        var q_keys : array<string, 0> = self.queues.keys()
+        var i : int32 = 0
+        while i < q_keys.len() {
+            var q : MessageQueue = self.queues[q_keys[i]]
+            total_requeued = total_requeued + q.check_timeouts(now_ms)
+            i = i + 1
+        }
+        return total_requeued
+    }
+
+    fn get_stats() -> BrokerStats {
+        var st : BrokerStats = BrokerStats()
+        st.total_published = self.stats_published
+        st.total_delivered = self.stats_delivered
+        st.total_subscriptions = self.router.subscription_count()
+        st.total_queues = self.queues.keys().len()
+        st.active_clients = self.clients.len()
+        return mov st
+    }
+}
+
+export actor class TopicPartitionActor extends Actor {
+    private var topic : string
+    private var message_count : uint64
+
+    override fn onStart() var {
+        self.topic = ""
+        self.message_count = 0
+    }
+
+    fn set_topic(topic : string) var {
+        self.topic = topic
+    }
+
+    fn process_message(frame : Frame) var -> uint64 {
+        self.message_count = self.message_count + 1
+        return self.message_count
+    }
+
+    fn count() -> uint64 {
+        return self.message_count
+    }
+}
+
+export actor class QueueWorker extends Actor {
+    private var queue_name : string
+    private var processed : uint64
+
+    override fn onStart() var {
+        self.queue_name = ""
+        self.processed = 0
+    }
+
+    fn set_queue(name : string) var {
+        self.queue_name = name
+    }
+
+    fn mark_processed() var -> uint64 {
+        self.processed = self.processed + 1
+        return self.processed
+    }
+
+    fn get_processed() -> uint64 {
+        return self.processed
+    }
+}
+
+export actor class SignalCoordinator extends Actor {
+    private var shutdown_requested : bool = false
+
+    override fn onStart() var {
+        self.shutdown_requested = false
+    }
+
+    virtual fn on_os_signal(sig : enum os.signal.Signal) var {
+        self.shutdown_requested = true
+    }
+
+    fn should_terminate() -> bool {
+        return self.shutdown_requested
+    }
+
+    fn request_stop() var {
+        self.shutdown_requested = true
+    }
+}

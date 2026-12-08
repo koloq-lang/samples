@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Cryptographic Unit Tests for Module vault
+// ===========================================================================
+
+program crypto_test
+
+import test
+import crypto
+import crypto.sign
+import encoding.codecs
+import vault
+
+fn test_argon2id_master_key_derivation() {
+    var salt : array<uint8, 0> = vault.CryptoEngine.random_salt()
+    test.assert_eq<int32>(salt.len(), 16)
+
+    var k1 : array<uint8, 0> = vault.CryptoEngine.derive_master_key("MasterPassword123!", salt, 1, 8192, 1)
+    var k2 : array<uint8, 0> = vault.CryptoEngine.derive_master_key("MasterPassword123!", salt, 1, 8192, 1)
+    var k3 : array<uint8, 0> = vault.CryptoEngine.derive_master_key("OtherPassword456!", salt, 1, 8192, 1)
+
+    test.assert_eq<int32>(k1.len(), 32)
+    test.assert_true(vault.CryptoEngine.constant_time_equals(k1, k2))
+    test.assert_false(vault.CryptoEngine.constant_time_equals(k1, k3))
+}
+
+fn test_vault_keys_hkdf_derivation() {
+    var salt : array<uint8, 0> = vault.CryptoEngine.random_salt()
+    var master_key : array<uint8, 0> = vault.CryptoEngine.derive_master_key("TestPass", salt, 1, 4096, 1)
+    var keys : vault.VaultKeys = vault.CryptoEngine.derive_vault_keys(master_key, salt)
+
+    test.assert_eq<int32>(keys.data_key.len(), 32)
+    test.assert_eq<int32>(keys.auth_token.len(), 32)
+    test.assert_false(vault.CryptoEngine.constant_time_equals(keys.data_key, keys.auth_token))
+}
+
+fn test_aead_aes_gcm_seal_and_open() {
+    var key : array<uint8, 0> = crypto.random_bytes(32)
+    var plaintext : string = "ConfidentialSecretValue42"
+    var aad : string = "entry-1234:LOGIN"
+
+    var enc : vault.EncryptedData = vault.CryptoEngine.seal_secret(key, plaintext, aad, false)
+    test.assert_eq<int32>(enc.nonce.len(), 12)
+    test.assert_true(enc.ciphertext.len() > plaintext.len())
+
+    var decrypted : string = vault.CryptoEngine.open_secret(key, enc.nonce, enc.ciphertext, aad, false)
+    test.assert_eq<string>(decrypted, plaintext)
+}
+
+fn test_aead_chacha20_poly1305_seal_and_open() {
+    var key : array<uint8, 0> = crypto.random_bytes(32)
+    var plaintext : string = "ChaChaConfidentialNote"
+    var aad : string = "entry-5678:NOTE"
+
+    var enc : vault.EncryptedData = vault.CryptoEngine.seal_secret(key, plaintext, aad, true)
+    test.assert_eq<int32>(enc.nonce.len(), 12)
+
+    var decrypted : string = vault.CryptoEngine.open_secret(key, enc.nonce, enc.ciphertext, aad, true)
+    test.assert_eq<string>(decrypted, plaintext)
+}
+
+fn test_ed25519_asymmetric_signatures() {
+    var kp : struct crypto.sign.KeyPair = vault.CryptoEngine.generate_signing_keypair()
+    test.assert_eq<int32>(kp.public_key.len(), 32)
+    test.assert_eq<int32>(kp.private_key.len(), 32)
+
+    var payload : string = "Vault Backup Payload Integrity String"
+    var sig : array<uint8, 0> = vault.CryptoEngine.sign_message(kp.private_key, payload)
+    test.assert_eq<int32>(sig.len(), 64)
+
+    var valid : bool = vault.CryptoEngine.verify_signature(kp.public_key, payload, sig)
+    test.assert_true(valid)
+
+    var tampered : bool = vault.CryptoEngine.verify_signature(kp.public_key, payload + " altered", sig)
+    test.assert_false(tampered)
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("argon2id_master_key_derivation", test_argon2id_master_key_derivation)
+    runner.add("vault_keys_hkdf_derivation", test_vault_keys_hkdf_derivation)
+    runner.add("aead_aes_gcm_seal_and_open", test_aead_aes_gcm_seal_and_open)
+    runner.add("aead_chacha20_poly1305_seal_and_open", test_aead_chacha20_poly1305_seal_and_open)
+    runner.add("ed25519_asymmetric_signatures", test_ed25519_asymmetric_signatures)
+    return runner.run_and_report()
+}

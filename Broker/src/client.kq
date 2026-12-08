@@ -1,0 +1,183 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Broker - Client Library
+// ===========================================================================
+
+module broker
+
+import net
+import time
+import io
+import hash
+
+export class BrokerClient {
+    private var stream : net.TcpStream
+    private var client_id : string
+    private var is_connected : bool
+    private var sequence_counter : uint64
+
+    fn init(client_id : string = "broker-client") {
+        self.client_id = client_id
+        self.is_connected = false
+        self.sequence_counter = 1
+    }
+
+    fn connect(host : string, port : uint16, timeout_sec : int64 = 5) var -> bool {
+        var addr_str : string = host + ":" + port.to_string()
+        var saddr : struct net.addr.SocketAddr = net.parse_addr(addr_str)
+        try {
+            self.stream = net.TcpStream.connect(saddr, time.Duration.from_seconds(timeout_sec))
+            // Send CONNECT frame
+            var connect_f : Frame = Frame.connect_frame(self.client_id)
+            FrameCodec.write_frame(self.stream, connect_f)
+
+            // Await CONNACK frame
+            var reply : Frame = FrameCodec.read_frame(self.stream)
+            if reply.packet_type == enum PacketType.CONNACK and reply.flags == 1 {
+                self.is_connected = true
+                return true
+            }
+        } catch {
+            self.is_connected = false
+            return false
+        }
+        return false
+    }
+
+    fn publish(topic : string, payload : array<uint8, 0>, qos : uint16 = 1) var -> uint64 {
+        if not self.is_connected {
+            return 0
+        }
+        var seq : uint64 = self.sequence_counter
+        self.sequence_counter = self.sequence_counter + 1
+
+        var frame : Frame = Frame.publish_frame(seq, topic, payload, qos)
+        FrameCodec.write_frame(self.stream, frame)
+
+        if qos > 0 {
+            try {
+                var ack : Frame = FrameCodec.read_frame(self.stream)
+                if ack.packet_type == enum PacketType.PUBACK and ack.sequence_id == seq {
+                    return seq
+                }
+            } catch {
+                return 0
+            }
+        }
+        return seq
+    }
+
+    fn publish_string(topic : string, message : string, qos : uint16 = 1) var -> uint64 {
+        return self.publish(topic, message.bytes(), qos)
+    }
+
+    fn subscribe(topic_pattern : string) var -> bool {
+        if not self.is_connected {
+            return false
+        }
+        var seq : uint64 = self.sequence_counter
+        self.sequence_counter = self.sequence_counter + 1
+
+        var frame : Frame = Frame.subscribe_frame(seq, topic_pattern)
+        FrameCodec.write_frame(self.stream, frame)
+
+        try {
+            var ack : Frame = FrameCodec.read_frame(self.stream)
+            if ack.packet_type == enum PacketType.SUBACK and ack.sequence_id == seq {
+                return ack.flags == 1
+            }
+        } catch {
+            return false
+        }
+        return false
+    }
+
+    fn unsubscribe(topic_pattern : string) var -> bool {
+        if not self.is_connected {
+            return false
+        }
+        var seq : uint64 = self.sequence_counter
+        self.sequence_counter = self.sequence_counter + 1
+
+        var frame : Frame = Frame.create(enum PacketType.UNSUBSCRIBE, topic_pattern, [], seq, 0)
+        FrameCodec.write_frame(self.stream, frame)
+
+        try {
+            var ack : Frame = FrameCodec.read_frame(self.stream)
+            return ack.packet_type == enum PacketType.ACK
+        } catch {
+            return false
+        }
+        return false
+    }
+
+    fn poll(topic_or_queue : string) var -> Frame {
+        if not self.is_connected {
+            return Frame()
+        }
+        var seq : uint64 = self.sequence_counter
+        self.sequence_counter = self.sequence_counter + 1
+
+        var frame : Frame = Frame.create(enum PacketType.POLL, topic_or_queue, [], seq, 0)
+        FrameCodec.write_frame(self.stream, frame)
+
+        try {
+            var reply : Frame = FrameCodec.read_frame(self.stream)
+            return reply
+        } catch {
+            return Frame()
+        }
+    }
+
+    fn acknowledge(topic_or_queue : string, seq : uint64) var -> bool {
+        if not self.is_connected {
+            return false
+        }
+        var frame : Frame = Frame.create(enum PacketType.ACK, topic_or_queue, [], seq, 1)
+        FrameCodec.write_frame(self.stream, frame)
+
+        try {
+            var reply : Frame = FrameCodec.read_frame(self.stream)
+            return reply.packet_type == enum PacketType.ACK
+        } catch {
+            return false
+        }
+    }
+
+    fn ping() var -> bool {
+        if not self.is_connected {
+            return false
+        }
+        var ping_f : Frame = Frame.ping_frame()
+        FrameCodec.write_frame(self.stream, ping_f)
+
+        try {
+            var pong_f : Frame = FrameCodec.read_frame(self.stream)
+            return pong_f.packet_type == enum PacketType.PONG
+        } catch {
+            return false
+        }
+    }
+
+    fn disconnect() var {
+        if self.is_connected {
+            var disc_f : Frame = Frame.disconnect_frame()
+            try {
+                FrameCodec.write_frame(self.stream, disc_f)
+            } catch {
+                // Ignore write errors on disconnect
+            }
+            try {
+                self.stream.close()
+            } catch {
+                // Ignore close errors
+            }
+            self.is_connected = false
+        }
+    }
+
+    fn is_active() -> bool {
+        return self.is_connected
+    }
+}

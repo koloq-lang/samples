@@ -1,0 +1,315 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Probe - Domain Models & Data Structures
+// ===========================================================================
+
+module probe
+
+import encoding.json
+
+export fn status_text_for(code : int32) -> string {
+    if code == 200 { return "OK" }
+    if code == 201 { return "Created" }
+    if code == 202 { return "Accepted" }
+    if code == 204 { return "No Content" }
+    if code == 301 { return "Moved Permanently" }
+    if code == 302 { return "Found" }
+    if code == 304 { return "Not Modified" }
+    if code == 307 { return "Temporary Redirect" }
+    if code == 308 { return "Permanent Redirect" }
+    if code == 400 { return "Bad Request" }
+    if code == 401 { return "Unauthorized" }
+    if code == 403 { return "Forbidden" }
+    if code == 404 { return "Not Found" }
+    if code == 405 { return "Method Not Allowed" }
+    if code == 409 { return "Conflict" }
+    if code == 422 { return "Unprocessable Entity" }
+    if code == 429 { return "Too Many Requests" }
+    if code == 500 { return "Internal Server Error" }
+    if code == 501 { return "Not Implemented" }
+    if code == 502 { return "Bad Gateway" }
+    if code == 503 { return "Service Unavailable" }
+    if code == 504 { return "Gateway Timeout" }
+    if code >= 200 and code < 300 { return "Success" }
+    if code >= 300 and code < 400 { return "Redirect" }
+    if code >= 400 and code < 500 { return "Client Error" }
+    if code >= 500 and code < 600 { return "Server Error" }
+    return "Unknown"
+}
+
+// ---------------------------------------------------------------------------
+// Request Configuration
+// ---------------------------------------------------------------------------
+
+export class RequestConfig {
+    var method           : string
+    var url              : string
+    var headers          : map<string, string>
+    var body             : string
+    var timeout_ms       : int64
+    var follow_redirects : int32
+    var insecure_tls     : bool
+    var verbose          : bool
+
+    fn init() {
+        self.method = "GET"
+        self.url = ""
+        self.headers = {}
+        self.body = ""
+        self.timeout_ms = 10000
+        self.follow_redirects = 5
+        self.insecure_tls = false
+        self.verbose = false
+    }
+
+    fn set_header(key : string, header_val : string) var {
+        self.headers[key] = header_val
+    }
+
+    fn to_json_val() -> encoding.json.JsonValue {
+        var obj : encoding.json.JsonValue = encoding.json.json_object()
+        obj.set("method", encoding.json.json_string(self.method))
+        obj.set("url", encoding.json.json_string(self.url))
+        obj.set("body", encoding.json.json_string(self.body))
+        obj.set("timeout_ms", encoding.json.json_int(self.timeout_ms))
+        obj.set("follow_redirects", encoding.json.json_int(cast<int64>(self.follow_redirects)))
+        obj.set("insecure_tls", encoding.json.json_bool(self.insecure_tls))
+        obj.set("verbose", encoding.json.json_bool(self.verbose))
+
+        var hdrs : encoding.json.JsonValue = encoding.json.json_object()
+        var keys : array<string, 0> = self.headers.keys()
+        var i : int32 = 0
+        while i < keys.len() {
+            var k : string = keys[i]
+            hdrs.set(k, encoding.json.json_string(self.headers[k]))
+            i = i + 1
+        }
+        obj.set("headers", hdrs)
+        return obj
+    }
+
+    fn to_json() -> string {
+        return encoding.json.stringify(self.to_json_val())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TLS Certificate Summary
+// ---------------------------------------------------------------------------
+
+export class TlsCertSummary {
+    var subject            : string
+    var issuer             : string
+    var common_name        : string
+    var san                : array<string, 0>
+    var not_before         : string
+    var not_after          : string
+    var serial_number      : string
+    var fingerprint_sha256 : string
+    var cipher             : string
+    var tls_version        : string
+    var alpn               : string
+    var is_valid           : bool
+    var days_remaining     : int32
+
+    fn init() {
+        self.subject = ""
+        self.issuer = ""
+        self.common_name = ""
+        self.san = []
+        self.not_before = ""
+        self.not_after = ""
+        self.serial_number = ""
+        self.fingerprint_sha256 = ""
+        self.cipher = ""
+        self.tls_version = ""
+        self.alpn = ""
+        self.is_valid = false
+        self.days_remaining = 0
+    }
+
+    fn to_json_val() -> encoding.json.JsonValue {
+        var obj : encoding.json.JsonValue = encoding.json.json_object()
+        obj.set("subject", encoding.json.json_string(self.subject))
+        obj.set("issuer", encoding.json.json_string(self.issuer))
+        obj.set("common_name", encoding.json.json_string(self.common_name))
+        obj.set("not_before", encoding.json.json_string(self.not_before))
+        obj.set("not_after", encoding.json.json_string(self.not_after))
+        obj.set("serial_number", encoding.json.json_string(self.serial_number))
+        obj.set("fingerprint_sha256", encoding.json.json_string(self.fingerprint_sha256))
+        obj.set("cipher", encoding.json.json_string(self.cipher))
+        obj.set("tls_version", encoding.json.json_string(self.tls_version))
+        obj.set("alpn", encoding.json.json_string(self.alpn))
+        obj.set("is_valid", encoding.json.json_bool(self.is_valid))
+        obj.set("days_remaining", encoding.json.json_int(cast<int64>(self.days_remaining)))
+
+        var sans : encoding.json.JsonValue = encoding.json.json_array()
+        var i : int32 = 0
+        while i < self.san.len() {
+            sans.push(encoding.json.json_string(self.san[i]))
+            i = i + 1
+        }
+        obj.set("san", sans)
+        return obj
+    }
+
+    fn to_json() -> string {
+        return encoding.json.stringify(self.to_json_val())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP Response Summary
+// ---------------------------------------------------------------------------
+
+export class ResponseSummary {
+    var status_code  : int32
+    var status_text  : string
+    var headers      : map<string, string>
+    var body         : string
+    var latency_ms   : float64
+    var size_bytes   : int64
+    var content_type : string
+    var http_version : string
+    var is_tls       : bool
+    var error_msg    : string
+
+    fn init(status_code : int32) {
+        self.status_code = status_code
+        self.status_text = status_text_for(status_code)
+        self.headers = {}
+        self.body = ""
+        self.latency_ms = 0.0
+        self.size_bytes = 0
+        self.content_type = ""
+        self.http_version = "HTTP/1.1"
+        self.is_tls = false
+        self.error_msg = ""
+    }
+
+    fn to_json_val() -> encoding.json.JsonValue {
+        var obj : encoding.json.JsonValue = encoding.json.json_object()
+        obj.set("status_code", encoding.json.json_int(cast<int64>(self.status_code)))
+        obj.set("status_text", encoding.json.json_string(self.status_text))
+        obj.set("body", encoding.json.json_string(self.body))
+        obj.set("latency_ms", encoding.json.json_float(self.latency_ms))
+        obj.set("size_bytes", encoding.json.json_int(self.size_bytes))
+        obj.set("content_type", encoding.json.json_string(self.content_type))
+        obj.set("http_version", encoding.json.json_string(self.http_version))
+        obj.set("is_tls", encoding.json.json_bool(self.is_tls))
+        obj.set("error_msg", encoding.json.json_string(self.error_msg))
+
+        var hdrs : encoding.json.JsonValue = encoding.json.json_object()
+        var keys : array<string, 0> = self.headers.keys()
+        var i : int32 = 0
+        while i < keys.len() {
+            var k : string = keys[i]
+            hdrs.set(k, encoding.json.json_string(self.headers[k]))
+            i = i + 1
+        }
+        obj.set("headers", hdrs)
+        return obj
+    }
+
+    fn to_json() -> string {
+        return encoding.json.stringify(self.to_json_val())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Benchmark Configuration & Results
+// ---------------------------------------------------------------------------
+
+export class BenchmarkConfig {
+    var url          : string
+    var method       : string
+    var headers      : map<string, string>
+    var body         : string
+    var requests     : int32
+    var warmup       : int32
+    var timeout_ms   : int64
+    var insecure_tls : bool
+
+    fn init(url : string, requests : int32) {
+        self.url = url
+        self.method = "GET"
+        self.headers = {}
+        self.body = ""
+        self.requests = requests
+        self.warmup = 0
+        self.timeout_ms = 5000
+        self.insecure_tls = false
+    }
+}
+
+export class BenchmarkResult {
+    var url                 : string
+    var total_requests      : int32
+    var successful_requests : int32
+    var failed_requests     : int32
+    var total_duration_ms   : float64
+    var rps                 : float64
+    var min_ms              : float64
+    var max_ms              : float64
+    var mean_ms             : float64
+    var median_ms           : float64
+    var stddev_ms           : float64
+    var p90_ms              : float64
+    var p95_ms              : float64
+    var p99_ms              : float64
+    var status_counts       : map<string, int32>
+    var latencies           : array<float64, 0>
+
+    fn init(url : string) {
+        self.url = url
+        self.total_requests = 0
+        self.successful_requests = 0
+        self.failed_requests = 0
+        self.total_duration_ms = 0.0
+        self.rps = 0.0
+        self.min_ms = 0.0
+        self.max_ms = 0.0
+        self.mean_ms = 0.0
+        self.median_ms = 0.0
+        self.stddev_ms = 0.0
+        self.p90_ms = 0.0
+        self.p95_ms = 0.0
+        self.p99_ms = 0.0
+        self.status_counts = {}
+        self.latencies = []
+    }
+
+    fn to_json_val() -> encoding.json.JsonValue {
+        var obj : encoding.json.JsonValue = encoding.json.json_object()
+        obj.set("url", encoding.json.json_string(self.url))
+        obj.set("total_requests", encoding.json.json_int(cast<int64>(self.total_requests)))
+        obj.set("successful_requests", encoding.json.json_int(cast<int64>(self.successful_requests)))
+        obj.set("failed_requests", encoding.json.json_int(cast<int64>(self.failed_requests)))
+        obj.set("total_duration_ms", encoding.json.json_float(self.total_duration_ms))
+        obj.set("rps", encoding.json.json_float(self.rps))
+        obj.set("min_ms", encoding.json.json_float(self.min_ms))
+        obj.set("max_ms", encoding.json.json_float(self.max_ms))
+        obj.set("mean_ms", encoding.json.json_float(self.mean_ms))
+        obj.set("median_ms", encoding.json.json_float(self.median_ms))
+        obj.set("stddev_ms", encoding.json.json_float(self.stddev_ms))
+        obj.set("p90_ms", encoding.json.json_float(self.p90_ms))
+        obj.set("p95_ms", encoding.json.json_float(self.p95_ms))
+        obj.set("p99_ms", encoding.json.json_float(self.p99_ms))
+
+        var sc_obj : encoding.json.JsonValue = encoding.json.json_object()
+        var s_keys : array<string, 0> = self.status_counts.keys()
+        var i : int32 = 0
+        while i < s_keys.len() {
+            var k : string = s_keys[i]
+            sc_obj.set(k, encoding.json.json_int(cast<int64>(self.status_counts[k])))
+            i = i + 1
+        }
+        obj.set("status_counts", sc_obj)
+        return obj
+    }
+
+    fn to_json() -> string {
+        return encoding.json.stringify(self.to_json_val())
+    }
+}

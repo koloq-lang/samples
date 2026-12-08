@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Commands Integration Tests - Module vault
+// ===========================================================================
+
+program commands_test
+
+import test
+import fs
+import vault
+
+fn test_vault_commands_full_flow() {
+    var db_file : string = "test_cmd_flow.vault"
+    var bak_file : string = "test_cmd_flow.vault.bak"
+    var restore_file : string = "test_cmd_restore.vault"
+
+    if fs.exists(db_file) { try { fs.remove(db_file) } catch {} }
+    if fs.exists(bak_file) { try { fs.remove(bak_file) } catch {} }
+    if fs.exists(restore_file) { try { fs.remove(restore_file) } catch {} }
+
+    var mpw : string = "SuperMasterPassword123!"
+
+    // 1. Init
+    var ok_init : bool = vault.VaultCommands.cmd_init(db_file, "aes", mpw)
+    test.assert_true(ok_init)
+
+    // 2. Status
+    var ok_st : bool = vault.VaultCommands.cmd_status(db_file)
+    test.assert_true(ok_st)
+
+    // 3. Folders
+    var ok_fa : bool = vault.VaultCommands.cmd_folder_add(db_file, "Projects", "")
+    test.assert_true(ok_fa)
+    var ok_fl : bool = vault.VaultCommands.cmd_folder_list(db_file)
+    test.assert_true(ok_fl)
+
+    // 4. Add secrets
+    var ok_add1 : bool = vault.VaultCommands.cmd_add(db_file, "GitHub", "LOGIN", "", "alice", "StrongP@ss999!", "https://github.com", "Dev", mpw)
+    var ok_add2 : bool = vault.VaultCommands.cmd_add(db_file, "Server", "SERVER", "", "root", "123456", "10.0.0.1", "Weak test", mpw)
+    test.assert_true(ok_add1)
+    test.assert_true(ok_add2)
+
+    // 5. Favorites
+    var ok_fav : bool = vault.VaultCommands.cmd_favorite(db_file, "GitHub")
+    test.assert_true(ok_fav)
+
+    // 6. Get (masked and revealed)
+    var ok_get_masked : bool = vault.VaultCommands.cmd_get(db_file, "GitHub", false, mpw)
+    var ok_get_clear : bool = vault.VaultCommands.cmd_get(db_file, "GitHub", true, mpw)
+    test.assert_true(ok_get_masked)
+    test.assert_true(ok_get_clear)
+
+    // 7. Edit with rotation and automatic password archiving
+    var ok_edit : bool = vault.VaultCommands.cmd_edit(
+        db_file,
+        "GitHub",
+        "GitHub Updated",
+        "alice-lead",
+        "SuperRotatedP@ss#2026",
+        "",
+        "Updated notes",
+        "",
+        mpw
+    )
+    test.assert_true(ok_edit)
+
+    // 8. Password history
+    var ok_hist : bool = vault.VaultCommands.cmd_history(db_file, "GitHub Updated", true, mpw)
+    test.assert_true(ok_hist)
+
+    // 9. List (with formatted table)
+    var ok_list : bool = vault.VaultCommands.cmd_list(db_file, "", "")
+    test.assert_true(ok_list)
+
+    // 10. Audit (detects weak passwords and supports filters)
+    var ok_audit : bool = vault.VaultCommands.cmd_audit(db_file, false, false, mpw)
+    test.assert_true(ok_audit)
+    var ok_audit_weak : bool = vault.VaultCommands.cmd_audit(db_file, true, false, mpw)
+    test.assert_true(ok_audit_weak)
+
+    // 11. Diceware generation and Token
+    var ok_gen_pass : bool = vault.VaultCommands.cmd_generate_passphrase(5, "-", true, "resources/wordlist.txt")
+    test.assert_true(ok_gen_pass)
+    var ok_gen_tok : bool = vault.VaultCommands.cmd_generate_token(32, "hex")
+    test.assert_true(ok_gen_tok)
+
+    // 12. Ed25519 signed export
+    var ok_exp : bool = vault.VaultCommands.cmd_export(db_file, bak_file, mpw)
+    test.assert_true(ok_exp)
+    test.assert_true(fs.exists(bak_file))
+
+    // 13. Import with signature verification into a new vault
+    var ok_init_res : bool = vault.VaultCommands.cmd_init(restore_file, "aes", mpw)
+    test.assert_true(ok_init_res)
+    var ok_imp : bool = vault.VaultCommands.cmd_import(restore_file, bak_file, mpw)
+    test.assert_true(ok_imp)
+
+    // 14. Delete
+    var ok_rm : bool = vault.VaultCommands.cmd_rm(db_file, "GitHub Updated", true, mpw)
+    test.assert_true(ok_rm)
+
+    // Cleanup
+    try { fs.remove(db_file) } catch {}
+    try { fs.remove(bak_file) } catch {}
+    try { fs.remove(restore_file) } catch {}
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("vault_commands_full_flow", test_vault_commands_full_flow)
+    return runner.run_and_report()
+}

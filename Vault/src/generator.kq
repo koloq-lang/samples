@@ -1,0 +1,292 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Vault - Password Generator & Entropy Evaluation
+// ===========================================================================
+
+module vault
+
+import math
+import crypto
+import encoding.codecs
+import fs
+import io.file
+import resources
+
+export class PasswordGeneratorConfig {
+    var length           : int32
+    var include_upper    : bool
+    var include_lower    : bool
+    var include_digits   : bool
+    var include_symbols  : bool
+    var avoid_ambiguous  : bool
+
+    fn init(length : int32, include_upper : bool, include_lower : bool, include_digits : bool, include_symbols : bool, avoid_ambiguous : bool) {
+        self.length = length
+        self.include_upper = include_upper
+        self.include_lower = include_lower
+        self.include_digits = include_digits
+        self.include_symbols = include_symbols
+        self.avoid_ambiguous = avoid_ambiguous
+    }
+
+    static fn default_config() -> PasswordGeneratorConfig {
+        return PasswordGeneratorConfig(20, true, true, true, true, false)
+    }
+}
+
+export class DicewareGenerator {
+    fn init() {}
+
+    static fn embedded_words() -> array<string, 0> {
+        return [
+            "acid", "acorn", "acre", "acts", "afar", "affix", "aged", "agent",
+            "agile", "aging", "agony", "ahead", "aide", "aids", "aim", "ajar",
+            "alarm", "album", "alert", "alibi", "alien", "alike", "alive", "alkali",
+            "alley", "allot", "allow", "alloy", "ally", "aloft", "alone", "along",
+            "aloof", "aloud", "alpha", "altar", "alter", "amber", "amend", "amigo",
+            "amino", "amiss", "amity", "among", "ample", "amply", "amuse", "angel",
+            "anger", "angle", "angry", "angst", "ankle", "annoy", "annul", "anode",
+            "antic", "anvil", "aorta", "apart", "apex", "aphid", "apple", "apply",
+            "apron", "aptly", "arbor", "ardor", "arena", "argon", "argue", "arise",
+            "armor", "aroma", "arose", "array", "arrow", "arson", "art", "ascot",
+            "ashen", "aside", "ask", "asset", "atlas", "atom", "atoll", "attic",
+            "audio", "audit", "augur", "aunt", "aural", "avail", "avert", "avoid",
+            "await", "awake", "award", "aware", "awash", "away", "awoke", "axial",
+            "axiom", "axle", "azure", "bacon", "badge", "badly", "bagel", "baggy",
+            "baker", "balmy", "banjo", "barge", "baron", "basal", "basic", "basil",
+            "basin", "basis", "batch", "baton", "bayou", "beach", "beady", "beard",
+            "beast", "beech", "beefy", "befit", "began", "begin", "begun", "being",
+            "belch", "belie", "belle", "belly", "below", "bench", "beret", "berry",
+            "berth", "beset", "bevel", "bezel", "bible", "bicep", "biddy", "bigot",
+            "bingo", "biome", "birch", "birth", "bison", "bitty", "black", "blade",
+            "blame", "bland", "blank", "blast", "blaze", "bleak", "bleat", "bleed",
+            "bleep", "blend", "bless", "blimp", "blind", "blink", "bliss", "blitz",
+            "bloat", "block", "bloke", "blond", "blood", "bloom", "blown", "bluer",
+            "bluff", "blunt", "blurb", "blurt", "blush", "board", "boast", "bobby",
+            "boney", "bonus", "booby", "boost", "booth", "booty", "booze", "borax",
+            "borne", "bosom", "bossy", "botch", "bough", "bound", "bowel", "boxer",
+            "brace", "braid", "brain", "brake", "brand", "brash", "brass", "brave",
+            "bravo", "brawl", "brawn", "bread", "break", "breed", "briar", "bribe",
+            "brick", "bride", "brief", "brine", "bring", "brink", "briny", "brisk",
+            "broad", "broil", "broke", "brood", "brook", "broom", "broth", "brown",
+            "brunt", "brush", "brute", "buddy", "budge", "bundle", "beacon", "build",
+            "built", "bulge", "bulky", "bully", "bunch", "bunny", "burly", "burnt"
+        ]
+    }
+
+    static fn load_wordlist(file_path : string) -> array<string, 0> {
+        var content : string = ""
+        if file_path.len() > 0 and fs.exists(file_path) {
+            try {
+                content = io.file.read_file(file_path)
+            } catch {}
+        } else if resources.exists("vault", "wordlist.txt") {
+            try {
+                content = resources.read_text("vault", "wordlist.txt")
+            } catch {}
+        }
+        if content.len() > 0 {
+            var raw_lines : array<string, 0> = content.split("\n")
+            var words : array<string, 0> = []
+            var i : int32 = 0
+            while i < raw_lines.len() {
+                var w : string = raw_lines[i].trim()
+                if w.len() > 0 {
+                    words.append(w)
+                }
+                i = i + 1
+            }
+            if words.len() > 0 {
+                return words
+            }
+        }
+        return DicewareGenerator.embedded_words()
+    }
+
+    static fn capitalize_word(w : string) -> string {
+        if w.len() == 0 { return "" }
+        var first : string = w[0:1].upper()
+        if w.len() == 1 { return first }
+        return first + w[1:w.len()]
+    }
+
+    static fn generate_passphrase(word_count : int32, separator : string, capitalize : bool, custom_words : array<string, 0>) -> string {
+        var words : array<string, 0> = custom_words
+        if words.len() == 0 {
+            words = DicewareGenerator.embedded_words()
+        }
+
+        var count : int32 = word_count
+        if count <= 0 { count = 5 }
+
+        var wordlist_len : int32 = words.len()
+        var picked : array<string, 0> = []
+
+        var rand_bytes : array<uint8, 0> = crypto.random_bytes(cast<uint64>(count * 4))
+        var b_idx : int32 = 0
+        var i : int32 = 0
+
+        while i < count {
+            if b_idx + 1 >= rand_bytes.len() {
+                rand_bytes = crypto.random_bytes(cast<uint64>(count * 4))
+                b_idx = 0
+            }
+
+            // 16-bit integer for unbiased modulo
+            var b1 : int32 = cast<int32>(rand_bytes[b_idx])
+            var b2 : int32 = cast<int32>(rand_bytes[b_idx + 1])
+            b_idx = b_idx + 2
+
+            var rand_val : int32 = (b1 * 256) + b2
+            var limit : int32 = 65536 - (65536 % wordlist_len)
+            if rand_val < limit {
+                var pos : int32 = rand_val % wordlist_len
+                var chosen : string = words[pos]
+                if capitalize {
+                    chosen = DicewareGenerator.capitalize_word(chosen)
+                }
+                picked.append(chosen)
+                i = i + 1
+            }
+        }
+
+        var res : string = ""
+        i = 0
+        while i < picked.len() {
+            if i > 0 {
+                res = res + separator
+            }
+            res = res + picked[i]
+            i = i + 1
+        }
+        return res
+    }
+
+    static fn evaluate_passphrase_entropy(word_count : int32, wordlist_size : int32) -> float64 {
+        if word_count <= 0 or wordlist_size <= 1 {
+            return 0.0
+        }
+        var size_f : float64 = cast<float64>(wordlist_size)
+        var log_w : float64 = size_f.log2()
+        var count_f : float64 = cast<float64>(word_count)
+        return count_f * log_w
+    }
+}
+
+export class PasswordGenerator {
+    fn init() {}
+
+    static fn generate(cfg : PasswordGeneratorConfig) -> string {
+        var lower_chars : string = "abcdefghijklmnopqrstuvwxyz"
+        var upper_chars : string = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        var digit_chars : string = "0123456789"
+        var symbol_chars : string = r"!@#$%^&*()-_=+[]{}|;:,.<>?"
+
+        if cfg.avoid_ambiguous {
+            lower_chars = "abcdefghijkmnopqrstuvwxyz" // omit l
+            upper_chars = "ABCDEFGHJKLMNPQRSTUVWXYZ" // omit I, O
+            digit_chars = "23456789"                 // omit 0, 1
+            symbol_chars = "!@#$%^&*-_=+?"
+        }
+
+        var pool : string = ""
+        if cfg.include_lower { pool = pool + lower_chars }
+        if cfg.include_upper { pool = pool + upper_chars }
+        if cfg.include_digits { pool = pool + digit_chars }
+        if cfg.include_symbols { pool = pool + symbol_chars }
+
+        if pool.len() == 0 {
+            pool = lower_chars + digit_chars
+        }
+
+        var len : int32 = cfg.length
+        if len <= 0 { len = 20 }
+
+        // Uniform CSPRNG sampling with bias rejection
+        var rand_bytes : array<uint8, 0> = crypto.random_bytes(cast<uint64>(len * 2))
+        var res : string = ""
+        var pool_len : int32 = pool.len()
+
+        var i : int32 = 0
+        var b_idx : int32 = 0
+        while i < len {
+            if b_idx >= rand_bytes.len() {
+                rand_bytes = crypto.random_bytes(cast<uint64>(len * 2))
+                b_idx = 0
+            }
+            var b : int32 = cast<int32>(rand_bytes[b_idx])
+            b_idx = b_idx + 1
+
+            var limit : int32 = 256 - (256 % pool_len)
+            if b < limit {
+                var pos : int32 = b % pool_len
+                res = res + pool[pos:pos + 1]
+                i = i + 1
+            }
+        }
+
+        return res
+    }
+
+    static fn generate_token(byte_count : int32, format : string) -> string {
+        var count : int32 = byte_count
+        if count <= 0 { count = 32 }
+        var raw_bytes : array<uint8, 0> = crypto.random_bytes(cast<uint64>(count))
+        if format == "base64" {
+            return encoding.codecs.base64_encode(raw_bytes)
+        }
+        return encoding.codecs.hex_encode(raw_bytes)
+    }
+
+    static fn evaluate_entropy(password : string) -> float64 {
+        if password.len() == 0 { return 0.0 }
+
+        var has_lower : bool = false
+        var has_upper : bool = false
+        var has_digit : bool = false
+        var has_symbol : bool = false
+
+        var i : int32 = 0
+        while i < password.len() {
+            var ch : string = password[i:i + 1]
+            if ch >= "a" and ch <= "z" {
+                has_lower = true
+            } else if ch >= "A" and ch <= "Z" {
+                has_upper = true
+            } else if ch >= "0" and ch <= "9" {
+                has_digit = true
+            } else {
+                has_symbol = true
+            }
+            i = i + 1
+        }
+
+        var pool_size : int32 = 0
+        if has_lower { pool_size = pool_size + 26 }
+        if has_upper { pool_size = pool_size + 26 }
+        if has_digit { pool_size = pool_size + 10 }
+        if has_symbol { pool_size = pool_size + 32 }
+
+        if pool_size <= 1 { pool_size = 2 }
+
+        var pool_f : float64 = cast<float64>(pool_size)
+        var log_r : float64 = pool_f.log2()
+        var len_f : float64 = cast<float64>(password.len())
+        return len_f * log_r
+    }
+
+    static fn entropy_label(entropy_bits : float64) -> string {
+        if entropy_bits < 40.0 {
+            return "Very weak"
+        } else if entropy_bits < 60.0 {
+            return "Weak"
+        } else if entropy_bits < 80.0 {
+            return "Fair"
+        } else if entropy_bits < 100.0 {
+            return "Strong"
+        } else {
+            return "Excellent / Military"
+        }
+    }
+}

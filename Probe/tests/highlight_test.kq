@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Probe - Highlighter & Formatter Unit Tests
+// ===========================================================================
+
+program highlight_test
+
+import test
+import probe
+
+fn test_mime_detection() {
+    test.assert_eq<string>(probe.detect_mime_type("application/json", ""), "json")
+    test.assert_eq<string>(probe.detect_mime_type("application/json; charset=utf-8", ""), "json")
+    test.assert_eq<string>(probe.detect_mime_type("text/xml", ""), "xml")
+    test.assert_eq<string>(probe.detect_mime_type("application/xml", ""), "xml")
+    test.assert_eq<string>(probe.detect_mime_type("application/x-yaml", ""), "yaml")
+
+    // Heuristics
+    var json_sample : string = probe.lbrace() + "\"hello\":\"world\"" + probe.rbrace()
+    test.assert_eq<string>(probe.detect_mime_type("", json_sample), "json")
+    test.assert_eq<string>(probe.detect_mime_type("", "[1, 2, 3]"), "json")
+    test.assert_eq<string>(probe.detect_mime_type("", "<root><val>1</val></root>"), "xml")
+    test.assert_eq<string>(probe.detect_mime_type("", "Plain text payload"), "text")
+}
+
+fn test_json_highlighter() {
+    var raw : string = probe.lbrace() + "\"name\":\"koloq\",\"version\":1,\"active\":true,\"extra\":null" + probe.rbrace()
+    var out_dark : string = probe.highlight_json(raw, false)
+    test.assert_true(out_dark.contains("name"))
+    test.assert_true(out_dark.contains("koloq"))
+    test.assert_true(out_dark.contains("active"))
+    test.assert_true(out_dark.contains("true"))
+    test.assert_true(out_dark.contains("extra"))
+    test.assert_true(out_dark.contains("null"))
+
+    var out_light : string = probe.highlight_json(raw, true)
+    test.assert_true(out_light.contains("name"))
+    test.assert_true(out_light.contains("koloq"))
+
+    // Malformed JSON falls back gracefully
+    var broken : string = probe.lbrace() + "invalid json"
+    var fallback : string = probe.highlight_json(broken, false)
+    test.assert_eq<string>(fallback, broken)
+}
+
+fn test_xml_highlighter() {
+    var raw : string = "<user id=\"42\"><name>Alice</name></user>"
+    var out : string = probe.highlight_xml(raw, false)
+    test.assert_true(out.contains("<user"))
+    test.assert_true(out.contains("id"))
+    test.assert_true(out.contains("Alice"))
+    test.assert_true(out.contains("</user>"))
+}
+
+fn test_status_badges() {
+    var b200 : string = probe.format_status_badge(200, "OK", false)
+    test.assert_true(b200.contains("200 OK"))
+
+    var b301 : string = probe.format_status_badge(301, "Moved Permanently", false)
+    test.assert_true(b301.contains("301 Moved Permanently"))
+
+    var b404 : string = probe.format_status_badge(404, "Not Found", false)
+    test.assert_true(b404.contains("404 Not Found"))
+
+    var b500 : string = probe.format_status_badge(500, "Internal Server Error", false)
+    test.assert_true(b500.contains("500 Internal Server Error"))
+
+    var b0 : string = probe.format_status_badge(0, "Error", false)
+    test.assert_true(b0.contains("ERROR"))
+}
+
+fn test_latency_and_bytes() {
+    var l_fast : string = probe.format_latency(4.5, false)
+    test.assert_true(l_fast.contains("4.5"))
+    test.assert_true(l_fast.contains("ms"))
+
+    var b_small : string = probe.format_bytes(512)
+    test.assert_eq<string>(b_small, "512 B")
+
+    var b_kib : string = probe.format_bytes(2048)
+    test.assert_true(b_kib.contains("2"))
+    test.assert_true(b_kib.contains("KiB"))
+
+    var b_mib : string = probe.format_bytes(5242880)
+    test.assert_true(b_mib.contains("5"))
+    test.assert_true(b_mib.contains("MiB"))
+}
+
+fn test_response_view() {
+    var resp : probe.ResponseSummary = probe.ResponseSummary(200)
+    resp.latency_ms = 18.2
+    resp.size_bytes = 48
+    resp.http_version = "HTTP/1.1"
+    resp.is_tls = true
+    resp.content_type = "application/json"
+    resp.headers["Content-Type"] = "application/json"
+    resp.headers["Server"] = "Koloq-Http/1.0"
+    resp.body = probe.lbrace() + "\"status\":\"ok\"" + probe.rbrace()
+
+    var view : string = probe.format_response_view(resp, true, true, false)
+    test.assert_true(view.contains("200 OK"))
+    test.assert_true(view.contains("Latency:"))
+    test.assert_true(view.contains("Size:"))
+    test.assert_true(view.contains("TLS"))
+    test.assert_true(view.contains("Content-Type"))
+    test.assert_true(view.contains("Koloq-Http"))
+    test.assert_true(view.contains("status"))
+    test.assert_true(view.contains("ok"))
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("mime_detection", test_mime_detection)
+    runner.add("json_highlighter", test_json_highlighter)
+    runner.add("xml_highlighter", test_xml_highlighter)
+    runner.add("status_badges", test_status_badges)
+    runner.add("latency_and_bytes", test_latency_and_bytes)
+    runner.add("response_view", test_response_view)
+    return runner.run_and_report()
+}

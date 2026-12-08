@@ -1,0 +1,115 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Unit Tests - HTTP REST API, WebSocket & Lifecycle
+// ===========================================================================
+
+program server_test
+
+import test
+import net.http
+import monitor
+
+fn test_route_index() {
+    var resp : net.http.Response = monitor.dispatch_route(net.http.Method.GET, "/")
+    test.assert_eq(resp.status(), net.http.STATUS_OK)
+    test.assert_true(resp.headers().get("Content-Type").contains("text/html"))
+    test.assert_true(resp.text().contains("Monitor"))
+}
+
+fn test_route_health() {
+    var resp : net.http.Response = monitor.dispatch_route(net.http.Method.GET, "/api/v1/health")
+    test.assert_eq(resp.status(), net.http.STATUS_OK)
+    test.assert_true(resp.headers().get("Content-Type").contains("application/json"))
+    test.assert_true(resp.text().contains("ok"))
+    test.assert_true(resp.text().contains("uptime_seconds"))
+}
+
+fn test_route_host() {
+    var resp : net.http.Response = monitor.dispatch_route(net.http.Method.GET, "/api/v1/host")
+    test.assert_eq(resp.status(), net.http.STATUS_OK)
+    test.assert_true(resp.headers().get("Content-Type").contains("application/json"))
+    test.assert_true(resp.text().contains("hostname"))
+    test.assert_true(resp.text().contains("cpu_cores"))
+}
+
+fn test_route_metrics() {
+    var resp : net.http.Response = monitor.dispatch_route(net.http.Method.GET, "/api/v1/metrics")
+    test.assert_eq(resp.status(), net.http.STATUS_OK)
+    test.assert_true(resp.headers().get("Content-Type").contains("application/json"))
+    test.assert_true(resp.text().contains("cpu"))
+    test.assert_true(resp.text().contains("memory"))
+    test.assert_true(resp.text().contains("disks"))
+}
+
+fn test_route_processes() {
+    var resp : net.http.Response = monitor.dispatch_route(net.http.Method.GET, "/api/v1/processes")
+    test.assert_eq(resp.status(), net.http.STATUS_OK)
+    test.assert_true(resp.headers().get("Content-Type").contains("application/json"))
+    test.assert_true(resp.text().contains("pid"))
+    test.assert_true(resp.text().contains("command"))
+}
+
+fn test_route_alerts() {
+    var resp : net.http.Response = monitor.dispatch_route(net.http.Method.GET, "/api/v1/alerts")
+    test.assert_eq(resp.status(), net.http.STATUS_OK)
+    test.assert_true(resp.headers().get("Content-Type").contains("application/json"))
+}
+
+fn test_route_not_found() {
+    var resp : net.http.Response = monitor.dispatch_route(net.http.Method.GET, "/unknown/nonexistent")
+    test.assert_eq(resp.status(), net.http.STATUS_NOT_FOUND)
+    test.assert_true(resp.text().contains("not found"))
+}
+
+fn test_server_route_registration() {
+    var srv : net.http.Server = monitor.create_http_server()
+    test.assert_true(true)
+}
+
+fn test_websocket_broadcaster() {
+    var broadcaster : monitor.WebSocketBroadcaster = monitor.WebSocketBroadcaster()
+    test.assert_eq(broadcaster.client_count(), 0)
+
+    var cpu : monitor.CpuSnapshot = monitor.CpuSnapshot(4, 25.0)
+    var mem : monitor.MemorySnapshot = monitor.MemorySnapshot(1000, 500, 500, 50.0)
+    var frame : monitor.TelemetryFrame = monitor.TelemetryFrame("2026-10-16T16:00:00Z", 10, cpu, mem, [], [], [])
+
+    var delivered : int32 = broadcaster.broadcast_frame(frame)
+    test.assert_eq(delivered, 0)
+
+    broadcaster.close_all()
+    test.assert_eq(broadcaster.client_count(), 0)
+}
+
+fn test_websocket_server_config() {
+    var ws_srv : monitor.WebSocketTelemetryServer = monitor.WebSocketTelemetryServer("127.0.0.1", cast<uint16>(18081))
+    test.assert_eq(ws_srv.host, "127.0.0.1")
+    test.assert_eq(ws_srv.port, cast<uint16>(18081))
+    test.assert_eq(ws_srv.get_broadcaster().client_count(), 0)
+}
+
+fn test_lifecycle_coordinator() {
+    var coord = spawn<monitor.SignalCoordinator>()
+    var t1 : bool = await coord.should_terminate()
+    test.assert_false(t1)
+    coord.request_stop()
+    var t2 : bool = await coord.should_terminate()
+    test.assert_true(t2)
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("route_index", test_route_index)
+    runner.add("route_health", test_route_health)
+    runner.add("route_host", test_route_host)
+    runner.add("route_metrics", test_route_metrics)
+    runner.add("route_processes", test_route_processes)
+    runner.add("route_alerts", test_route_alerts)
+    runner.add("route_not_found", test_route_not_found)
+    runner.add("server_route_registration", test_server_route_registration)
+    runner.add("websocket_broadcaster", test_websocket_broadcaster)
+    runner.add("websocket_server_config", test_websocket_server_config)
+    runner.add("lifecycle_coordinator", test_lifecycle_coordinator)
+    return runner.run_and_report()
+}

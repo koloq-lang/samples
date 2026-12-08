@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// The session file: the token kept, plain or encrypted under a passphrase
+// ===========================================================================
+
+program session_test
+
+import test
+import fs
+import fs.temp
+import io.file
+import net.oauth
+import notes
+
+fn a_token() -> net.oauth.Token {
+    var t : net.oauth.Token = net.oauth.Token()
+    t.access_token = "at-secret-1"
+    t.refresh_token = "rt-secret-1"
+    t.expires_at = 1800003600
+    t.scopes = ["notes:read", "notes:write"]
+    t.resource = "http://127.0.0.1:8765/mcp"
+    return t
+}
+
+fn test_seal_and_open() {
+    val sealed : string = notes.seal_text("the token", "correct horse")
+    test.assert_false(sealed.contains("the token"))
+    test.assert_eq<string>(notes.open_text(sealed, "correct horse"), "the token")
+    test.assert_true(notes.seal_text("the token", "correct horse") != sealed)
+    var refused : bool = false
+    try {
+        _ = notes.open_text(sealed, "wrong")
+    } catch (e : notes.SessionException) {
+        refused = true
+    }
+    test.assert_true(refused)
+}
+
+fn test_plain_session() {
+    val dir : string = fs.temp.create_dir_path("notes_", "", "")
+    fs.mkdir_all(dir)
+    val file : string = dir + "/session.json"
+    var s : notes.Session = notes.Session(file, "")
+    test.assert_false(s.exists())
+    s.url = "http://127.0.0.1:8765/mcp"
+    s.client_id = "notes-cli"
+    s.token = a_token()
+    s.save()
+    var back : notes.Session = notes.Session(file, "")
+    back.load()
+    test.assert_eq<string>(back.url, "http://127.0.0.1:8765/mcp")
+    test.assert_eq<string>(back.client_id, "notes-cli")
+    test.assert_eq<string>(back.token.to_json(), a_token().to_json())
+    back.clear()
+    test.assert_false(back.exists())
+    fs.remove_dir(dir, true)
+}
+
+fn test_encrypted_session() {
+    val dir : string = fs.temp.create_dir_path("notes_", "", "")
+    fs.mkdir_all(dir)
+    val file : string = dir + "/session.json"
+    var s : notes.Session = notes.Session(file, "correct horse")
+    s.url = "http://127.0.0.1:8765/mcp"
+    s.client_id = "notes-cli"
+    s.token = a_token()
+    s.save()
+    val on_disk : string = io.file.read_file(file)
+    test.assert_false(on_disk.contains("at-secret-1"))
+    test.assert_false(on_disk.contains("rt-secret-1"))
+    var back : notes.Session = notes.Session(file, "correct horse")
+    back.load()
+    test.assert_eq<string>(back.token.refresh_token, "rt-secret-1")
+    var messages : array<string> = []
+    for var passphrase in ["", "wrong"] {
+        try {
+            var other : notes.Session = notes.Session(file, passphrase)
+            other.load()
+        } catch (e : notes.SessionException) {
+            messages.append(e.message)
+        }
+    }
+    test.assert_eq<int32>(messages.len(), 2)
+    test.assert_true(messages[0].contains("NXNOTES_PASSPHRASE"))
+    test.assert_true(messages[1].contains("wrong passphrase"))
+    fs.remove_dir(dir, true)
+}
+
+fn test_no_session() {
+    var s : notes.Session = notes.Session("/nonexistent/notes/session.json", "")
+    var message : string = ""
+    try {
+        s.load()
+    } catch (e : notes.SessionException) {
+        message = e.message
+    }
+    test.assert_true(message.contains("notes login"))
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("seal_and_open", test_seal_and_open)
+    runner.add("plain_session", test_plain_session)
+    runner.add("encrypted_session", test_encrypted_session)
+    runner.add("no_session", test_no_session)
+    return runner.run_and_report()
+}

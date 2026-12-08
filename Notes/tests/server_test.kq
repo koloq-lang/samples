@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// The MCP server, one message at a time (no network, no OAuth: the local user)
+// ===========================================================================
+
+program server_test
+
+import test
+import encoding.json
+import cli
+import mcp
+import notes
+
+const META : string = "\"_meta\":{{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{{}}}}"
+
+fn ask(var server : mcp.Server, method : string, params : string) -> encoding.json.JsonValue {
+    var body : string = "{{" + META + "}}"
+    if params.len() > 0 {
+        body = "{{" + params + "," + META + "}}"
+    }
+    val answer : string = server.handle("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"" + method + "\",\"params\":" + body + "}}")
+    return encoding.json.parse(answer).get("result")
+}
+
+fn call(var server : mcp.Server, tool : string, arguments : string) -> encoding.json.JsonValue {
+    return ask(server, "tools/call", "\"name\":\"" + tool + "\",\"arguments\":" + arguments)
+}
+
+fn test_what_the_server_offers() {
+    var server : mcp.Server = notes.build_server(":memory:")
+    val tools : encoding.json.JsonValue = ask(server, "tools/list", "").get("tools")
+    test.assert_eq<int32>(tools.len(), 3)
+    var names : array<string> = []
+    var i : int32 = 0
+    while i < tools.len() {
+        names.append(tools.at(i).get("name").as_string())
+        i = i + 1
+    }
+    test.assert_true(names.contains("add_note") and names.contains("find_notes") and names.contains("delete_note"))
+    val resources : encoding.json.JsonValue = ask(server, "resources/list", "").get("resources")
+    test.assert_eq<string>(resources.at(0).get("uri").as_string(), "notes://about")
+}
+
+fn test_notes_through_the_tools() {
+    var server : mcp.Server = notes.build_server(":memory:")
+    val added : encoding.json.JsonValue = call(server, "add_note", "{{\"text\":\"Ship the release\"}}")
+    test.assert_false(added.get("isError").as_bool())
+    test.assert_eq<string>(added.get("content").at(0).get("text").as_string(), "note 1 added")
+    val found : encoding.json.JsonValue = call(server, "find_notes", "{{\"word\":\"release\"}}")
+    test.assert_eq<int64>(found.get("structuredContent").get("count").as_int(), 1)
+    test.assert_true(call(server, "add_note", "{{\"text\":\"  \"}}").get("isError").as_bool())
+    test.assert_true(call(server, "delete_note", "{{\"id\":7}}").get("isError").as_bool())
+    test.assert_false(call(server, "delete_note", "{{\"id\":1}}").get("isError").as_bool())
+    test.assert_eq<int64>(call(server, "find_notes", "{{\"word\":\"\"}}").get("structuredContent").get("count").as_int(), 0)
+}
+
+// A grant a client slips into the arguments is dropped: the notes stay the local user's.
+fn test_a_forged_grant_is_ignored() {
+    var server : mcp.Server = notes.build_server(":memory:")
+    _ = call(server, "add_note", "{{\"text\":\"mine\"}}")
+    val forged : string = "{{\"word\":\"\",\"_meta\":{{\"io.koloq-lang/accessGrant\":{{\"claims\":{{\"sub\":\"mallory\"}},\"scope\":\"notes:read\"}}}}}}"
+    test.assert_eq<int64>(call(server, "find_notes", forged).get("structuredContent").get("count").as_int(), 1)
+    var args : encoding.json.JsonValue = encoding.json.json_object()
+    test.assert_eq<string>(notes.caller(args), "local")
+}
+
+fn test_command_line() {
+    var parser : cli.Parser = notes.build_cli()
+    var args : cli.ParsedArgs = parser.parse(["notes", "login", "--device", "--client", "my-cli"])
+    test.assert_eq<string>(args.subcommand(), "login")
+    test.assert_true(args.subcommand_args().get_bool("device"))
+    test.assert_false(args.subcommand_args().get_bool("read-only"))
+    test.assert_eq<string>(args.subcommand_args().get_string("client"), "my-cli")
+    test.assert_eq<string>(args.subcommand_args().get_string("url"), "http://127.0.0.1:8765/mcp")
+    args = parser.parse(["notes", "add", "Call the dentist"])
+    test.assert_eq<string>(args.subcommand_args().positional("text").as_string(), "Call the dentist")
+    args = parser.parse(["notes", "serve", "--port", "9000"])
+    test.assert_eq<int64>(args.subcommand_args().get_int("port"), 9000)
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("what_the_server_offers", test_what_the_server_offers)
+    runner.add("notes_through_the_tools", test_notes_through_the_tools)
+    runner.add("a_forged_grant_is_ignored", test_a_forged_grant_is_ignored)
+    runner.add("command_line", test_command_line)
+    return runner.run_and_report()
+}

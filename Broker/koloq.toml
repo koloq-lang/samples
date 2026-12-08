@@ -1,0 +1,14 @@
+[package]
+name = "broker"
+version = "0.1.0"
+edition = 1
+language = "kq"
+targets = [
+    "kqx",
+    "kqs",
+]
+description = "High-performance distributed message broker and Actor pub/sub engine built with Koloq"
+heap-size = "64M"
+
+[resolution]
+allow_global_libs = false

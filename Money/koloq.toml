@@ -1,0 +1,15 @@
+[package]
+name = "money"
+version = "1.0.0"
+edition = 1
+language = "kq"
+targets = [
+    "kqx",
+]
+description = "Personal finance management TUI application"
+# The heap the program needs, written into its .kqx: `kqvm` and `koloq run`
+# use it with no option (a deployment can give more, never less).
+heap-size = "64M"
+
+[resolution]
+allow_global_libs = false

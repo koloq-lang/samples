@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Unit Tests - Process Inspector & Table Parser
+// ===========================================================================
+
+program process_test
+
+import test
+import monitor
+
+fn test_parse_entry_valid() {
+    var line : string = "  1420     1  14.2   4.1 alice            /usr/local/bin/koloq-server"
+    var pe : monitor.ProcessEntry = monitor.ProcessInspector.parse_entry(line)
+
+    test.assert_eq(pe.pid, cast<int64>(1420))
+    test.assert_eq(pe.ppid, cast<int64>(1))
+    test.assert_near(pe.cpu_percent, 14.2, 0.05)
+    test.assert_near(pe.mem_percent, 4.1, 0.05)
+    test.assert_eq(pe.user, "alice")
+    test.assert_eq(pe.command, "/usr/local/bin/koloq-server")
+
+    var json_str : string = pe.to_json()
+    test.assert_true(json_str.contains("1420"))
+    test.assert_true(json_str.contains("alice"))
+    test.assert_true(json_str.contains("koloq-server"))
+}
+
+fn test_parse_entry_with_spaces_in_command() {
+    var line : string = "  999     1   0.5   0.2 root             /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder --args foo bar"
+    var pe : monitor.ProcessEntry = monitor.ProcessInspector.parse_entry(line)
+
+    test.assert_eq(pe.pid, cast<int64>(999))
+    test.assert_eq(pe.ppid, cast<int64>(1))
+    test.assert_eq(pe.user, "root")
+    test.assert_eq(pe.command, "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder --args foo bar")
+}
+
+fn test_parse_entry_comma_locale() {
+    var line : string = "  1420     1  14,2   4,1 alice            /usr/local/bin/koloq-server"
+    var pe : monitor.ProcessEntry = monitor.ProcessInspector.parse_entry(line)
+
+    test.assert_eq(pe.pid, cast<int64>(1420))
+    test.assert_eq(pe.ppid, cast<int64>(1))
+    test.assert_near(pe.cpu_percent, 14.2, 0.05)
+    test.assert_near(pe.mem_percent, 4.1, 0.05)
+    test.assert_eq(pe.user, "alice")
+    test.assert_eq(pe.command, "/usr/local/bin/koloq-server")
+}
+
+fn test_parse_header_line() {
+    var line : string = "  PID  PPID  %CPU %MEM USER             COMM"
+    var pe : monitor.ProcessEntry = monitor.ProcessInspector.parse_entry(line)
+
+    test.assert_true(pe.pid < 0)
+}
+
+fn test_sort_and_top_n() {
+    var p1 : monitor.ProcessEntry = monitor.ProcessEntry(101, 1, "alice", 15.0, 5.0, "proc1")
+    var p2 : monitor.ProcessEntry = monitor.ProcessEntry(102, 1, "bob", 45.0, 2.0, "proc2")
+    var p3 : monitor.ProcessEntry = monitor.ProcessEntry(103, 1, "carol", 5.0, 25.0, "proc3")
+
+    var list : array<monitor.ProcessEntry, 0> = [p1, p2, p3]
+
+    var by_cpu : array<monitor.ProcessEntry, 0> = monitor.ProcessInspector.sort_by_cpu(list)
+    test.assert_eq(by_cpu.len(), 3)
+    test.assert_eq(by_cpu[0].pid, cast<int64>(102)) // 45.0%
+    test.assert_eq(by_cpu[1].pid, cast<int64>(101)) // 15.0%
+    test.assert_eq(by_cpu[2].pid, cast<int64>(103)) // 5.0%
+
+    var by_mem : array<monitor.ProcessEntry, 0> = monitor.ProcessInspector.sort_by_mem(list)
+    test.assert_eq(by_mem.len(), 3)
+    test.assert_eq(by_mem[0].pid, cast<int64>(103)) // 25.0%
+    test.assert_eq(by_mem[1].pid, cast<int64>(101)) // 5.0%
+    test.assert_eq(by_mem[2].pid, cast<int64>(102)) // 2.0%
+
+    var top2 : array<monitor.ProcessEntry, 0> = monitor.ProcessInspector.top_n(by_cpu, 2)
+    test.assert_eq(top2.len(), 2)
+    test.assert_eq(top2[0].pid, cast<int64>(102))
+    test.assert_eq(top2[1].pid, cast<int64>(101))
+}
+
+fn test_live_list_processes() {
+    var procs : array<monitor.ProcessEntry, 0> = monitor.ProcessInspector.list_processes()
+    test.assert_true(procs.len() > 0)
+
+    var first : monitor.ProcessEntry = procs[0]
+    test.assert_true(first.pid >= 0)
+    test.assert_true(first.user.len() > 0)
+    test.assert_true(first.command.len() > 0)
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("parse_entry_valid", test_parse_entry_valid)
+    runner.add("parse_entry_comma_locale", test_parse_entry_comma_locale)
+    runner.add("parse_entry_with_spaces", test_parse_entry_with_spaces_in_command)
+    runner.add("parse_header_line", test_parse_header_line)
+    runner.add("sort_and_top_n", test_sort_and_top_n)
+    runner.add("live_list_processes", test_live_list_processes)
+    return runner.run_and_report()
+}

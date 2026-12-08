@@ -1,0 +1,7 @@
+# Monitor's own runtime configuration (Koloq guide, chapter 44): the
+# default it runs with. koloq build deploys it into
+# target/<profile>/runtime/monitor/runtime.toml, where the VM looks for
+# monitor.kqx; a deployment replaces it with KOLOQ_RUNTIME_CONFIG.
+
+[runtime.pools.actors]
+threads = 2                             # one signal coordinator: two workers are plenty

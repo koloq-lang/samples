@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Broker - Client Session Actor
+// ===========================================================================
+
+module broker
+
+import net
+import time
+import io
+import hash
+
+export actor class ClientSessionActor extends Actor {
+    private var client_id : string
+    private var is_active : bool
+
+    override fn onStart() var {
+        self.client_id = ""
+        self.is_active = false
+    }
+
+    fn serve(var stream : net.TcpStream, coord : BrokerCoordinator) var {
+        self.is_active = true
+        var registered_id : string = ""
+
+        while self.is_active {
+            var frame : Frame
+            try {
+                frame = FrameCodec.read_frame(stream)
+            } catch {
+                break
+            }
+
+            if frame.packet_type == enum PacketType.CONNECT {
+                registered_id = frame.payload_as_string()
+                self.client_id = registered_id
+                var ok : bool = await coord.register_client(clone registered_id)
+                var ack : Frame = Frame.connack_frame(1, ok)
+                FrameCodec.write_frame(stream, ack)
+            } else if frame.packet_type == enum PacketType.PUBLISH {
+                var targets : array<string, 0> = await coord.publish(clone frame)
+                if (frame.flags & 1) != 0 {
+                    var ack : Frame = Frame.puback_frame(frame.sequence_id, true)
+                    FrameCodec.write_frame(stream, ack)
+                }
+            } else if frame.packet_type == enum PacketType.SUBSCRIBE {
+                var ok : bool = await coord.subscribe(clone frame.topic, clone self.client_id)
+                var ack : Frame = Frame.suback_frame(frame.sequence_id, ok)
+                FrameCodec.write_frame(stream, ack)
+            } else if frame.packet_type == enum PacketType.UNSUBSCRIBE {
+                var ok : bool = await coord.unsubscribe(clone frame.topic, clone self.client_id)
+                var ack : Frame = Frame.create(enum PacketType.ACK, frame.topic, [], frame.sequence_id, 1)
+                FrameCodec.write_frame(stream, ack)
+            } else if frame.packet_type == enum PacketType.POLL {
+                var now_ms : int64 = time.now().epoch_nanos / 1000000
+                var polled : Frame = await coord.poll_client_message(clone self.client_id, clone frame.topic, now_ms)
+                if polled.sequence_id > 0 {
+                    FrameCodec.write_frame(stream, polled)
+                } else {
+                    var empty_f : Frame = Frame.ack_frame(0)
+                    FrameCodec.write_frame(stream, empty_f)
+                }
+            } else if frame.packet_type == enum PacketType.ACK {
+                var ok : bool = await coord.ack_queue(clone frame.topic, frame.sequence_id)
+                var ack : Frame = Frame.ack_frame(frame.sequence_id)
+                FrameCodec.write_frame(stream, ack)
+            } else if frame.packet_type == enum PacketType.PING {
+                var pong : Frame = Frame.pong_frame()
+                FrameCodec.write_frame(stream, pong)
+            } else if frame.packet_type == enum PacketType.DISCONNECT {
+                break
+            }
+        }
+
+        if registered_id.len() > 0 {
+            var dummy_unreg : int32 = await coord.unregister_client(clone registered_id)
+        }
+        stream.close()
+        self.is_active = false
+    }
+
+    fn stop_session() var {
+        self.is_active = false
+    }
+}

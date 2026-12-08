@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Monitor — Real-Time Telemetry Dashboard</title>
+  <style>
+    :root {
+      --bg-base: #0c0f17;
+      --bg-card: #151b28;
+      --bg-card-hover: #1c2436;
+      --border: #232d42;
+      --border-focus: #3b82f6;
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-glow: rgba(59, 130, 246, 0.25);
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background-color: var(--bg-base);
+      color: var(--text-main);
+      font-family: var(--font-sans);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      padding: 1.5rem;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 1.5rem;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 1.5rem;
+      flex-wrap: wrap;
+      gap: 1rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .brand-icon {
+      width: 2.5rem;
+      height: 2.5rem;
+      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+      border-radius: 0.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: bold;
+      font-size: 1.25rem;
+      box-shadow: 0 0 15px var(--accent-glow);
+    }
+
+    .brand-title h1 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-title p {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .header-badges {
+      display: flex;
+      gap: 0.75rem;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.35rem 0.75rem;
+      border-radius: 9999px;
+      font-size: 0.8rem;
+      font-family: var(--font-mono);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+    }
+
+    .badge-live {
+      border-color: var(--success);
+      color: var(--success);
+    }
+
+    .badge-live::before {
+      content: "";
+      width: 0.5rem;
+      height: 0.5rem;
+      background-color: var(--success);
+      border-radius: 50%;
+      animation: pulse 2s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(1.2); }
+    }
+
+    .grid-metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      padding: 1.25rem;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+
+    .card:hover {
+      border-color: var(--border-focus);
+    }
+
+    .card-title {
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 0.5rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .metric-value {
+      font-size: 2.25rem;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      margin-bottom: 0.75rem;
+    }
+
+    .progress-bar-bg {
+      width: 100%;
+      height: 0.5rem;
+      background: #232d42;
+      border-radius: 9999px;
+      overflow: hidden;
+      margin-bottom: 0.5rem;
+    }
+
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      border-radius: 9999px;
+      transition: width 0.4s ease, background-color 0.4s ease;
+    }
+
+    .metric-sub {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .alerts-container {
+      margin-bottom: 1.5rem;
+      display: none;
+    }
+
+    .alert-banner {
+      background: rgba(239, 68, 68, 0.15);
+      border: 1px solid var(--danger);
+      color: #fca5a5;
+      padding: 0.85rem 1.25rem;
+      border-radius: 0.5rem;
+      margin-bottom: 0.5rem;
+      font-size: 0.9rem;
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      overflow: hidden;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .panel-header {
+      padding: 1rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+
+    .panel-title {
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .search-input {
+      background: var(--bg-base);
+      border: 1px solid var(--border);
+      color: var(--text-main);
+      padding: 0.4rem 0.75rem;
+      border-radius: 0.375rem;
+      font-size: 0.85rem;
+      outline: none;
+      min-width: 220px;
+    }
+
+    .search-input:focus {
+      border-color: var(--border-focus);
+    }
+
+    .table-container {
+      overflow-x: auto;
+      flex: 1;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      font-size: 0.85rem;
+    }
+
+    th {
+      background: #111622;
+      color: var(--text-muted);
+      padding: 0.75rem 1rem;
+      font-weight: 600;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      text-transform: uppercase;
+      font-size: 0.75rem;
+    }
+
+    td {
+      padding: 0.75rem 1rem;
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+    }
+
+    tr:hover td {
+      background: var(--bg-card-hover);
+    }
+
+    .pill-metric {
+      padding: 0.2rem 0.5rem;
+      border-radius: 0.25rem;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    footer {
+      margin-top: 1.5rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="brand">
+      <div class="brand-icon">KQ</div>
+      <div class="brand-title">
+        <h1>Monitor Telemetry</h1>
+        <p id="host-platform">Host: Loading...</p>
+      </div>
+    </div>
+    <div class="header-badges">
+      <div class="badge" id="badge-host">Host: --</div>
+      <div class="badge" id="badge-cores">Cores: --</div>
+      <div class="badge" id="badge-uptime">Uptime: 0s</div>
+      <div class="badge badge-live" id="badge-status">LIVE STREAM</div>
+    </div>
+  </header>
+
+  <div class="alerts-container" id="alerts-container"></div>
+
+  <main class="grid-metrics">
+    <div class="card">
+      <div class="card-title">
+        <span>CPU Utilization</span>
+        <span id="cpu-cores-label">-- Cores</span>
+      </div>
+      <div class="metric-value" id="cpu-val">0.0%</div>
+      <div class="progress-bar-bg">
+        <div class="progress-bar-fill" id="cpu-bar"></div>
+      </div>
+      <div class="metric-sub">
+        <span>System Load</span>
+        <span id="cpu-status">Normal</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>RAM Memory</span>
+        <span id="mem-total-label">-- GiB Total</span>
+      </div>
+      <div class="metric-value" id="mem-val">0.0%</div>
+      <div class="progress-bar-bg">
+        <div class="progress-bar-fill" id="mem-bar"></div>
+      </div>
+      <div class="metric-sub">
+        <span id="mem-used-label">0.0 GiB Used</span>
+        <span id="mem-free-label">0.0 GiB Free</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Primary Storage (/)</span>
+        <span id="disk-total-label">-- GiB Total</span>
+      </div>
+      <div class="metric-value" id="disk-val">0.0%</div>
+      <div class="progress-bar-bg">
+        <div class="progress-bar-fill" id="disk-bar"></div>
+      </div>
+      <div class="metric-sub">
+        <span id="disk-used-label">0.0 GiB Used</span>
+        <span id="disk-free-label">0.0 GiB Free</span>
+      </div>
+    </div>
+  </main>
+
+  <section class="panel">
+    <div class="panel-header">
+      <div class="panel-title">Active Host Processes (Top Resource Consumers)</div>
+      <input type="text" id="proc-search" class="search-input" placeholder="Filter processes by name/user/PID...">
+    </div>
+    <div class="table-container">
+      <table>
+        <thead>
+          <tr>
+            <th>PID</th>
+            <th>PPID</th>
+            <th>USER</th>
+            <th>CPU %</th>
+            <th>MEM %</th>
+            <th>COMMAND</th>
+          </tr>
+        </thead>
+        <tbody id="proc-table-body">
+          <tr>
+            <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 2rem;">Loading processes...</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <div>Powered by <strong>Koloq</strong> standard library (<code>sys</code>, <code>process</code>, <code>net.http</code>, <code>encoding.json</code>)</div>
+    <div id="last-update">Last sampled: --</div>
+  </footer>
+
+  <script>
+    let processesData = [];
+
+    function formatBytes(bytes) {
+      if (bytes === 0) return '0 B';
+      const k = 1024;
+      const dm = 1;
+      const sizes = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+    }
+
+    function formatUptime(seconds) {
+      const d = Math.floor(seconds / (3600 * 24));
+      const h = Math.floor((seconds % (3600 * 24)) / 3600);
+      const m = Math.floor((seconds % 3600) / 60);
+      const s = seconds % 60;
+      if (d > 0) return `${d}d ${h}h ${m}m`;
+      if (h > 0) return `${h}h ${m}m ${s}s`;
+      return `${m}m ${s}s`;
+    }
+
+    function getLoadColor(percent) {
+      if (percent >= 90) return 'var(--danger)';
+      if (percent >= 80) return 'var(--warning)';
+      return 'var(--accent)';
+    }
+
+    function renderProcesses() {
+      const filter = document.getElementById('proc-search').value.toLowerCase();
+      const tbody = document.getElementById('proc-table-body');
+      const filtered = processesData.filter(p => 
+        p.command.toLowerCase().includes(filter) ||
+        p.user.toLowerCase().includes(filter) ||
+        p.pid.toString().includes(filter)
+      );
+
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--text-muted); padding: 2rem;">No matching processes found.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.map(p => {
+        const cpuColor = p.cpu_percent > 50 ? 'color: var(--danger); font-weight: bold;' : '';
+        const memColor = p.mem_percent > 30 ? 'color: var(--warning); font-weight: bold;' : '';
+        return `
+          <tr>
+            <td>${p.pid}</td>
+            <td>${p.ppid}</td>
+            <td>${p.user}</td>
+            <td><span class="pill-metric" style="${cpuColor}">${p.cpu_percent.toFixed(1)}%</span></td>
+            <td><span class="pill-metric" style="${memColor}">${p.mem_percent.toFixed(1)}%</span></td>
+            <td>${p.command}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function loadHostInfo() {
+      try {
+        const res = await fetch('/api/v1/host');
+        if (res.ok) {
+          const host = await res.json();
+          document.getElementById('host-platform').innerText = `Host: ${host.hostname} [${host.os_name}]`;
+          document.getElementById('badge-host').innerText = host.hostname;
+          document.getElementById('badge-cores').innerText = `${host.cpu_cores} Cores`;
+          document.getElementById('cpu-cores-label').innerText = `${host.cpu_cores} Cores`;
+          document.getElementById('mem-total-label').innerText = `${(host.total_ram / (1024*1024*1024)).toFixed(1)} GiB Total`;
+        }
+      } catch (err) {
+        console.error('Failed to fetch host info', err);
+      }
+    }
+
+    function updateDashboardWithData(data) {
+      if (!data) return;
+      document.getElementById('badge-uptime').innerText = `Uptime: ${formatUptime(data.uptime_seconds)}`;
+
+      const cpuPct = data.cpu.usage_percent;
+      document.getElementById('cpu-val').innerText = `${cpuPct.toFixed(1)}%`;
+      const cpuBar = document.getElementById('cpu-bar');
+      cpuBar.style.width = `${Math.min(100, Math.max(0, cpuPct))}%`;
+      cpuBar.style.backgroundColor = getLoadColor(cpuPct);
+      document.getElementById('cpu-status').innerText = cpuPct >= 85 ? 'High Load' : 'Normal';
+
+      const memPct = data.memory.usage_percent;
+      document.getElementById('mem-val').innerText = `${memPct.toFixed(1)}%`;
+      const memBar = document.getElementById('mem-bar');
+      memBar.style.width = `${Math.min(100, Math.max(0, memPct))}%`;
+      memBar.style.backgroundColor = getLoadColor(memPct);
+      document.getElementById('mem-used-label').innerText = `${formatBytes(data.memory.used_bytes)} Used`;
+      document.getElementById('mem-free-label').innerText = `${formatBytes(data.memory.available_bytes)} Free`;
+
+      if (data.disks && data.disks.length > 0) {
+        const d = data.disks[0];
+        const diskPct = d.usage_percent;
+        document.getElementById('disk-val').innerText = `${diskPct.toFixed(1)}%`;
+        const diskBar = document.getElementById('disk-bar');
+        diskBar.style.width = `${Math.min(100, Math.max(0, diskPct))}%`;
+        diskBar.style.backgroundColor = getLoadColor(diskPct);
+        document.getElementById('disk-used-label').innerText = `${formatBytes(d.used_bytes)} Used`;
+        document.getElementById('disk-free-label').innerText = `${formatBytes(d.free_bytes)} Free`;
+        document.getElementById('disk-total-label').innerText = `${formatBytes(d.total_bytes)} Total`;
+      }
+
+      if (data.top_processes) {
+        processesData = data.top_processes;
+        renderProcesses();
+      }
+
+      const alertsDiv = document.getElementById('alerts-container');
+      if (data.active_alerts && data.active_alerts.length > 0) {
+        alertsDiv.style.display = 'block';
+        alertsDiv.innerHTML = data.active_alerts.map(a => `<div class="alert-banner">⚠️ <strong>ALERT:</strong> ${a}</div>`).join('');
+      } else {
+        alertsDiv.style.display = 'none';
+      }
+
+      document.getElementById('last-update').innerText = `Last sampled: ${new Date().toLocaleTimeString()} (UTC ${data.timestamp})`;
+    }
+
+    async function fetchMetrics() {
+      try {
+        const res = await fetch('/api/v1/metrics');
+        if (!res.ok) return;
+        const data = await res.json();
+        updateDashboardWithData(data);
+      } catch (err) {
+        console.error('Metrics fetch error', err);
+      }
+    }
+
+    document.getElementById('proc-search').addEventListener('input', renderProcesses);
+
+    // Initial load
+    loadHostInfo();
+    fetchMetrics();
+    setInterval(fetchMetrics, 2000);
+
+    // WebSocket real-time connection
+    connectWebSocket();
+
+    function connectWebSocket() {
+      const wsHost = window.location.hostname || '127.0.0.1';
+      const wsPort = window.location.port ? (parseInt(window.location.port) + 1) : 8081;
+      try {
+        const ws = new WebSocket(`ws://${wsHost}:${wsPort}`);
+        ws.onopen = () => {
+          document.getElementById('badge-status').innerText = 'WEBSOCKET STREAM';
+          document.getElementById('badge-status').className = 'badge badge-live';
+        };
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            updateDashboardWithData(data);
+          } catch (e) {}
+        };
+        ws.onclose = () => {
+          document.getElementById('badge-status').innerText = 'HTTP POLLING';
+          document.getElementById('badge-status').className = 'badge';
+          setTimeout(connectWebSocket, 4000);
+        };
+      } catch (err) {
+        // Fallback to HTTP
+      }
+    }
+  </script>
+</body>
+</html>

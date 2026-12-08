@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+program network_test
+
+import test
+import broker
+import time
+
+actor class ServerRunnerActor extends Actor {
+    private var srv : broker.BrokerServer
+
+    fn set_server(server : broker.BrokerServer) var {
+        self.srv = server
+    }
+
+    fn serve_connections(count : int32) var {
+        var i : int32 = 0
+        while i < count {
+            var ok : bool = self.srv.serve_one()
+            if not ok {
+                break
+            }
+            i = i + 1
+        }
+    }
+
+    fn stop_server() var {
+        self.srv.stop()
+    }
+}
+
+fn test_tcp_client_connect_and_ping() {
+    var coord = spawn<broker.BrokerCoordinator>()
+    var server : broker.BrokerServer = broker.BrokerServer("127.0.0.1", cast<uint16>(19120), coord)
+    test.assert_true(server.start())
+
+    var runner = spawn<ServerRunnerActor>()
+    runner.set_server(mov server)
+    runner.serve_connections(1)
+
+    var client : broker.BrokerClient = broker.BrokerClient("test-pinger")
+    var connected : bool = client.connect("127.0.0.1", cast<uint16>(19120), 5)
+    test.assert_true(connected)
+    test.assert_true(client.is_active())
+
+    var pong : bool = client.ping()
+    test.assert_true(pong)
+
+    client.disconnect()
+    test.assert_false(client.is_active())
+    runner.stop_server()
+}
+
+fn test_tcp_pub_sub_and_queue_flow() {
+    var coord = spawn<broker.BrokerCoordinator>()
+    var server : broker.BrokerServer = broker.BrokerServer("127.0.0.1", cast<uint16>(19121), coord)
+    test.assert_true(server.start())
+
+    var runner = spawn<ServerRunnerActor>()
+    runner.set_server(mov server)
+    runner.serve_connections(2)
+
+    var sub_client : broker.BrokerClient = broker.BrokerClient("sub-agent")
+    var c1 : bool = sub_client.connect("127.0.0.1", cast<uint16>(19121), 5)
+    test.assert_true(c1)
+
+    var sub_ok : bool = sub_client.subscribe("iot/+/temperature")
+    test.assert_true(sub_ok)
+
+    var pub_client : broker.BrokerClient = broker.BrokerClient("pub-agent")
+    var c2 : bool = pub_client.connect("127.0.0.1", cast<uint16>(19121), 5)
+    test.assert_true(c2)
+
+    var seq_pub : uint64 = pub_client.publish_string("iot/bedroom/temperature", "22.8C", 1)
+    test.assert_true(seq_pub > 0)
+
+    // Subscriber polls for incoming message
+    var received_frame : broker.Frame = sub_client.poll("iot/+/temperature")
+    test.assert_true(received_frame.sequence_id > 0)
+    test.assert_eq(received_frame.topic, "iot/bedroom/temperature")
+    test.assert_eq(received_frame.payload_as_string(), "22.8C")
+
+    // Test queue over TCP
+    var q_sub : bool = sub_client.subscribe("queue://orders")
+    test.assert_true(q_sub)
+
+    var q_pub : uint64 = pub_client.publish_string("queue://orders", "ORD-999", 1)
+    test.assert_true(q_pub > 0)
+
+    var q_frame : broker.Frame = sub_client.poll("queue://orders")
+    test.assert_true(q_frame.sequence_id > 0)
+    test.assert_eq(q_frame.topic, "queue://orders")
+    test.assert_eq(q_frame.payload_as_string(), "ORD-999")
+
+    var ack_ok : bool = sub_client.acknowledge("queue://orders", q_frame.sequence_id)
+    test.assert_true(ack_ok)
+
+    sub_client.disconnect()
+    pub_client.disconnect()
+    runner.stop_server()
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("tcp_client_connect_and_ping", test_tcp_client_connect_and_ping)
+    runner.add("tcp_pub_sub_and_queue_flow", test_tcp_pub_sub_and_queue_flow)
+    return runner.run_and_report()
+}

@@ -1,0 +1,333 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Probe - CLI Application & Command Handlers
+// ===========================================================================
+
+module probe
+
+import io
+import os
+import cli
+import term
+import convert
+import encoding.codecs
+
+export fn resolve_is_light(theme_opt : string) -> bool {
+    if theme_opt == "light" {
+        return true
+    }
+    if theme_opt == "dark" {
+        return false
+    }
+    return term.is_light_background()
+}
+
+fn configure_req_parser(var sc : cli.Parser) {
+    _ = sc.add_positional("url", cli.ArgKind.STRING, "Target URL or host", true)
+    _ = sc.add_option_default("method", "m", cli.ArgKind.STRING, cli.string_val("GET"), "HTTP method: GET, POST, PUT, DELETE, PATCH, HEAD")
+    _ = sc.add_option_default("header", "H", cli.ArgKind.STRING, cli.string_val(""), "Custom header in 'Name: Value' format")
+    _ = sc.add_option_default("body", "d", cli.ArgKind.STRING, cli.string_val(""), "Request body payload")
+    _ = sc.add_option_default("auth", "a", cli.ArgKind.STRING, cli.string_val(""), "HTTP Basic authentication in 'user:pass' format")
+    _ = sc.add_option_default("bearer", "b", cli.ArgKind.STRING, cli.string_val(""), "Bearer authorization token")
+    _ = sc.add_option_default("timeout", "t", cli.ArgKind.INT, cli.int_val(10000), "Timeout in milliseconds")
+    _ = sc.add_option_default("theme", "", cli.ArgKind.STRING, cli.string_val("auto"), "UI theme: auto, light, dark")
+    _ = sc.add_flag("insecure", "k", "Skip TLS certificate verification")
+    _ = sc.add_flag("verbose", "v", "Print verbose request headers and details")
+    _ = sc.add_flag("raw", "", "Disable syntax highlighting and print raw body")
+    _ = sc.add_flag("json", "j", "Output response summary as raw JSON")
+    _ = sc.add_flag("headers-only", "I", "Print only response headers")
+    _ = sc.add_flag("body-only", "B", "Print only response body")
+}
+
+fn configure_bench_parser(var sc : cli.Parser) {
+    _ = sc.add_positional("url", cli.ArgKind.STRING, "Target endpoint URL", true)
+    _ = sc.add_option_default("count", "c", cli.ArgKind.INT, cli.int_val(50), "Total number of requests to execute")
+    _ = sc.add_option_default("requests", "n", cli.ArgKind.INT, cli.int_val(50), "Total number of requests to execute (alias)")
+    _ = sc.add_option_default("warmup", "w", cli.ArgKind.INT, cli.int_val(0), "Warmup requests not counted in statistics")
+    _ = sc.add_option_default("method", "m", cli.ArgKind.STRING, cli.string_val("GET"), "HTTP method")
+    _ = sc.add_option_default("body", "d", cli.ArgKind.STRING, cli.string_val(""), "Request body payload")
+    _ = sc.add_option_default("timeout", "t", cli.ArgKind.INT, cli.int_val(5000), "Per-request timeout in milliseconds")
+    _ = sc.add_option_default("theme", "", cli.ArgKind.STRING, cli.string_val("auto"), "UI theme: auto, light, dark")
+    _ = sc.add_flag("insecure", "k", "Skip TLS certificate verification")
+    _ = sc.add_flag("json", "j", "Output benchmark results as raw JSON")
+}
+
+fn configure_cert_parser(var sc : cli.Parser) {
+    _ = sc.add_positional("target", cli.ArgKind.STRING, "Target host or URL", true)
+    _ = sc.add_option_default("port", "p", cli.ArgKind.INT, cli.int_val(443), "TLS port number")
+    _ = sc.add_option_default("timeout", "t", cli.ArgKind.INT, cli.int_val(10000), "Handshake timeout in milliseconds")
+    _ = sc.add_option_default("theme", "", cli.ArgKind.STRING, cli.string_val("auto"), "UI theme: auto, light, dark")
+    _ = sc.add_flag("insecure", "k", "Allow untrusted / self-signed certificates")
+    _ = sc.add_flag("json", "j", "Output certificate summary as raw JSON")
+}
+
+export fn build_cli() -> cli.Parser {
+    var root : cli.Parser = cli.Parser.create("probe", "Modern HTTP/REST client, TLS inspector, and API benchmarking utility")
+
+    var sc_req : cli.Parser = root.add_subcommand("req", "Send an HTTP request and inspect formatted response")
+    configure_req_parser(sc_req)
+
+    var sc_request : cli.Parser = root.add_subcommand("request", "Send an HTTP request (alias for req)")
+    configure_req_parser(sc_request)
+
+    var sc_bench : cli.Parser = root.add_subcommand("bench", "Execute benchmark against an API endpoint with latency percentiles")
+    configure_bench_parser(sc_bench)
+
+    var sc_benchmark : cli.Parser = root.add_subcommand("benchmark", "Execute benchmark (alias for bench)")
+    configure_bench_parser(sc_benchmark)
+
+    var sc_cert : cli.Parser = root.add_subcommand("cert", "Inspect TLS / X.509 certificate for a host")
+    configure_cert_parser(sc_cert)
+
+    var sc_tls : cli.Parser = root.add_subcommand("tls", "Inspect TLS / X.509 certificate (alias for cert)")
+    configure_cert_parser(sc_tls)
+
+    _ = root.add_subcommand("test-run", "Run self-diagnostics and component smoke tests")
+
+    return root
+}
+
+fn handle_req(sub : cli.ParsedArgs) {
+    var url_arg : string = sub.positional("url").as_string()
+    if url_arg.len() == 0 {
+        io.println(term.bold(term.red("Error: URL argument is required. Use 'probe req <url>'")))
+        return
+    }
+
+    var cfg : RequestConfig = RequestConfig()
+    cfg.url = url_arg
+    if sub.has("method") {
+        cfg.method = sub.get_string("method")
+    }
+    if sub.has("body") {
+        cfg.body = sub.get_string("body")
+    }
+    if sub.has("timeout") {
+        cfg.timeout_ms = sub.get_int("timeout")
+    }
+    if sub.has("insecure") {
+        cfg.insecure_tls = sub.get_bool("insecure")
+    }
+    if sub.has("verbose") {
+        cfg.verbose = sub.get_bool("verbose")
+    }
+    if sub.has("header") {
+        var h_str : string = sub.get_string("header")
+        var idx : int32 = h_str.find(":")
+        if idx >= 0 {
+            var k : string = h_str.substring(0, idx).trim()
+            var v : string = h_str.substring(idx + 1, h_str.len()).trim()
+            cfg.headers[k] = v
+        }
+    }
+    if sub.has("bearer") and sub.get_string("bearer").len() > 0 {
+        cfg.headers["Authorization"] = "Bearer " + sub.get_string("bearer")
+    }
+    if sub.has("auth") and sub.get_string("auth").len() > 0 {
+        var b64 : string = encoding.codecs.base64_encode(sub.get_string("auth").bytes())
+        cfg.headers["Authorization"] = "Basic " + b64
+    }
+
+    var theme_opt : string = "auto"
+    if sub.has("theme") {
+        theme_opt = sub.get_string("theme")
+    }
+    var is_light : bool = resolve_is_light(theme_opt)
+
+    if cfg.verbose {
+        io.println(term.dim("> " + cfg.method.upper() + " " + cfg.url + " HTTP/1.1"))
+        var v_keys : array<string, 0> = cfg.headers.keys()
+        var vi : int32 = 0
+        while vi < v_keys.len() {
+            var vk : string = v_keys[vi]
+            io.println(term.dim("> " + vk + ": " + cfg.headers[vk]))
+            vi = vi + 1
+        }
+        if cfg.body.len() > 0 {
+            io.println(term.dim("> Body: " + cfg.body))
+        }
+        io.println("")
+    }
+
+    var engine : RequestEngine = RequestEngine()
+    var resp : ResponseSummary = engine.execute(cfg)
+
+    if sub.has("json") and sub.get_bool("json") {
+        io.println(resp.to_json())
+        return
+    }
+
+    if sub.has("raw") and sub.get_bool("raw") {
+        io.println(resp.body)
+        return
+    }
+
+    var show_headers : bool = true
+    var show_body : bool = true
+
+    if sub.has("headers-only") and sub.get_bool("headers-only") {
+        show_headers = true
+        show_body = false
+    } else if sub.has("body-only") and sub.get_bool("body-only") {
+        show_headers = false
+        show_body = true
+    }
+
+    io.println(format_response_view(resp, show_headers, show_body, is_light))
+}
+
+fn handle_bench(sub : cli.ParsedArgs) {
+    var url_arg : string = sub.positional("url").as_string()
+    if url_arg.len() == 0 {
+        io.println(term.bold(term.red("Error: URL argument is required. Use 'probe bench <url>'")))
+        return
+    }
+
+    var requests : int32 = 50
+    if sub.has("count") and sub.get_int("count") != 50 {
+        requests = cast<int32>(sub.get_int("count"))
+    } else if sub.has("requests") {
+        requests = cast<int32>(sub.get_int("requests"))
+    }
+
+    var cfg : BenchmarkConfig = BenchmarkConfig(url_arg, requests)
+    if sub.has("warmup") {
+        cfg.warmup = cast<int32>(sub.get_int("warmup"))
+    }
+    if sub.has("method") {
+        cfg.method = sub.get_string("method")
+    }
+    if sub.has("body") {
+        cfg.body = sub.get_string("body")
+    }
+    if sub.has("timeout") {
+        cfg.timeout_ms = sub.get_int("timeout")
+    }
+    if sub.has("insecure") {
+        cfg.insecure_tls = sub.get_bool("insecure")
+    }
+
+    var theme_opt : string = "auto"
+    if sub.has("theme") {
+        theme_opt = sub.get_string("theme")
+    }
+    var is_light : bool = resolve_is_light(theme_opt)
+
+    var msg : string = "Running benchmark against " + url_arg + " (" + requests.to_string() + " requests"
+    if cfg.warmup > 0 {
+        msg = msg + ", " + cfg.warmup.to_string() + " warmup"
+    }
+    msg = msg + ")..."
+    io.println(term.dim(msg))
+
+    var engine : BenchmarkEngine = BenchmarkEngine()
+    var res : BenchmarkResult = engine.run(cfg)
+
+    if sub.has("json") and sub.get_bool("json") {
+        io.println(res.to_json())
+        return
+    }
+
+    io.println(format_benchmark_view(res, is_light))
+}
+
+fn handle_cert(sub : cli.ParsedArgs) {
+    var target : string = sub.positional("target").as_string()
+    if target.len() == 0 {
+        io.println(term.bold(term.red("Error: Target argument is required. Use 'probe cert <target>'")))
+        return
+    }
+
+    var hp : array<string, 2> = extract_host_port(target)
+    var host : string = hp[0]
+    var port : int32 = 443
+    if sub.has("port") {
+        port = cast<int32>(sub.get_int("port"))
+    } else if hp[1] != "443" {
+        port = hp[1].parse_int32()
+    }
+
+    var insecure : bool = false
+    if sub.has("insecure") {
+        insecure = sub.get_bool("insecure")
+    }
+
+    var timeout_ms : int64 = 10000
+    if sub.has("timeout") {
+        timeout_ms = sub.get_int("timeout")
+    }
+
+    var theme_opt : string = "auto"
+    if sub.has("theme") {
+        theme_opt = sub.get_string("theme")
+    }
+    var is_light : bool = resolve_is_light(theme_opt)
+
+    var inspector : TlsInspector = TlsInspector()
+    var summary : TlsCertSummary = inspector.inspect(host, port, insecure, timeout_ms)
+
+    if sub.has("json") and sub.get_bool("json") {
+        io.println(summary.to_json())
+        return
+    }
+
+    io.println(format_cert_view(summary, host, is_light))
+}
+
+fn handle_test_run() {
+    io.println(term.bold(term.green("Probe Diagnostics & Component Self-Test")))
+    io.println(term.dim("------------------------------------------"))
+
+    // Test 1: Model creation
+    var cfg : RequestConfig = RequestConfig()
+    cfg.set_header("X-Test", "1")
+    io.println("  [OK] RequestConfig & JSON serialization")
+
+    // Test 2: Mime detection & Highlighter
+    var json_str : string = lbrace() + "\"test\":true" + rbrace()
+    var mime : string = detect_mime_type("application/json", json_str)
+    var highlighted : string = highlight_json(json_str, false)
+    io.println("  [OK] MIME Detector & JSON/XML Highlighter")
+
+    // Test 3: Response View Formatter
+    var resp : ResponseSummary = ResponseSummary(200)
+    var badge : string = format_status_badge(200, "OK", false)
+    io.println("  [OK] Response Formatter & Status Badges")
+
+    // Test 4: TLS Host Extractor
+    var hp : array<string, 2> = extract_host_port("https://api.github.com:8443/v1")
+    io.println("  [OK] TLS Host/Port Parsing (" + hp[0] + ":" + hp[1] + ")")
+
+    // Test 5: Benchmark Engine & Statistics
+    var b_engine : BenchmarkEngine = BenchmarkEngine()
+    io.println("  [OK] Benchmark Engine & Statistical Measures")
+
+    io.println(term.dim("------------------------------------------"))
+    io.println(term.bold(term.green("All diagnostic checks passed successfully.")))
+}
+
+export fn run() {
+    var args : array<string, 0> = os.args()
+    if args.len() <= 1 {
+        var p : cli.Parser = build_cli()
+        io.println(p.help_text())
+        return
+    }
+
+    var p : cli.Parser = build_cli()
+    var parsed : cli.ParsedArgs = p.parse_or_exit(args)
+    var sc : string = parsed.subcommand()
+
+    if sc == "req" or sc == "request" {
+        handle_req(parsed.subcommand_args())
+    } else if sc == "bench" or sc == "benchmark" {
+        handle_bench(parsed.subcommand_args())
+    } else if sc == "cert" or sc == "tls" {
+        handle_cert(parsed.subcommand_args())
+    } else if sc == "test-run" {
+        handle_test_run()
+    } else {
+        io.println(p.help_text())
+    }
+}

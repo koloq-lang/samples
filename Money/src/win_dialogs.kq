@@ -1,0 +1,3366 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Modal dialogs (forms and confirmations)
+// ===========================================================================
+
+program money
+
+import tui
+import term
+import text
+import convert
+
+// ===========================================================================
+// 1. Message / alert dialog
+// ===========================================================================
+
+class MessageDialogView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var title : string
+    var message : string
+
+    fn init(desk : tui.Desktop, win : tui.Window, title : string, message : string) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.title = title
+        self.message = message
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var title_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+        var btn_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 2
+        var max_w : int32 = area.width - 4
+
+        // Title
+        buf.set_string(start_x, area.y + 1, "=== " + self.title + " ===", title_style, max_w)
+
+        // Message lines
+        var lines : array<string, 0> = self.message.split("\n")
+        var l_idx : int32 = 0
+        while l_idx < lines.len() and (area.y + 3 + l_idx) < (area.y + area.height - 2) {
+            buf.set_string(start_x, area.y + 3 + l_idx, lines[l_idx], default_style, max_w)
+            l_idx = l_idx + 1
+        }
+
+        // [ OK ] button
+        var btn_str : string = "[ OK ]"
+        var btn_x : int32 = area.x + (area.width - btn_str.len()) / 2
+        var btn_y : int32 = area.y + area.height - 2
+        buf.set_string(btn_x, btn_y, btn_str, btn_style)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.ENTER or ev.key == term.Key.ESCAPE or ev.ch == ' ' {
+                self.desk.remove_window(self.win)
+                return true
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if ev.mouse_action == tui.MouseAction.PRESS {
+                self.desk.remove_window(self.win)
+                return true
+            }
+        }
+        return false
+    }
+}
+
+class MessageDialogWindow {
+    var win : tui.Window
+    var view : MessageDialogView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, title : string, message : string) -> MessageDialogWindow {
+        var dlg : MessageDialogWindow = MessageDialogWindow()
+        dlg.win = tui.Window(title, tui.Rect(12, 6, 56, 10))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = MessageDialogView(desk, dlg.win, title, message)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 2. Category deletion confirmation dialog
+// ===========================================================================
+
+class ConfirmDeleteCategoryView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var wallet : WalletDocument
+    var i18n : I18n
+    var cat_id : string
+    var cat_name : string
+    var focused_button : int32
+    var last_render_area : tui.Rect
+
+    fn init(desk : tui.Desktop, win : tui.Window, wallet : WalletDocument, i18n : I18n, cat_id : string, cat_name : string) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.wallet = wallet
+        self.i18n = i18n
+        self.cat_id = cat_id
+        self.cat_name = cat_name
+        self.focused_button = 0
+        self.last_render_area = tui.Rect(0, 0, 0, 0)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+        self.last_render_area = area
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var warn_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+        var name_style : tui.Style = tui.Style(tui.Color.indexed(18), bg_col).bold()
+        var hint_style : tui.Style = tui.Style(tui.Color.indexed(240), bg_col)
+
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 3
+        var max_w : int32 = area.width - 6
+
+        // Message
+        buf.set_string(start_x, area.y + 1, self.i18n.t("dialog.confirm_delete.cat"), warn_style, max_w)
+        buf.set_string(start_x, area.y + 3, "\"" + self.cat_name + "\"", name_style, max_w)
+
+        // Buttons
+        var btn_y : int32 = area.y + 5
+        var b_del_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        var b_can_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+
+        if self.focused_button == 0 {
+            b_del_style = tui.Style(tui.Color.white(), tui.Color.red()).bold()
+        } else {
+            b_can_style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        }
+
+        buf.set_string(area.x + 10, btn_y, "[ " + self.i18n.t("btn.delete") + " ]", b_del_style)
+        buf.set_string(area.x + 32, btn_y, "[ " + self.i18n.t("btn.cancel") + " ]", b_can_style)
+
+        // Hints
+        buf.set_string(start_x, area.y + area.height - 2, self.i18n.t("form.hints"), hint_style, max_w)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.TAB or ev.key == term.Key.BACKTAB or ev.key == term.Key.LEFT or ev.key == term.Key.RIGHT {
+                self.focused_button = 1 - self.focused_button
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.ENTER or ev.ch == ' ' {
+                if self.focused_button == 0 {
+                    self.wallet.delete_category(self.cat_id)
+                    DesktopActions.categories_changed = true
+                }
+                self.desk.remove_window(self.win)
+                return true
+            } else if ev.key == term.Key.ESCAPE {
+                self.desk.remove_window(self.win)
+                return true
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                var btn_y : int32 = self.last_render_area.y + 5
+                if ev.mouse_y == btn_y {
+                    if ev.mouse_x >= (self.last_render_area.x + 8) and ev.mouse_x <= (self.last_render_area.x + 26) {
+                        self.wallet.delete_category(self.cat_id)
+                        DesktopActions.categories_changed = true
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                    if ev.mouse_x >= (self.last_render_area.x + 30) and ev.mouse_x <= (self.last_render_area.x + 48) {
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+class ConfirmDeleteCategoryDialogWindow {
+    var win : tui.Window
+    var view : ConfirmDeleteCategoryView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n, cat_id : string, cat_name : string) -> ConfirmDeleteCategoryDialogWindow {
+        var dlg : ConfirmDeleteCategoryDialogWindow = ConfirmDeleteCategoryDialogWindow()
+        dlg.win = tui.Window(i18n.t("dialog.confirm_delete.title"), tui.Rect(11, 6, 58, 10))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = ConfirmDeleteCategoryView(desk, dlg.win, wallet, i18n, cat_id, cat_name)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 2b. Transaction deletion confirmation dialog
+// ===========================================================================
+
+class ConfirmDeleteTransactionView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var wallet : WalletDocument
+    var i18n : I18n
+    var tx_id : string
+    var tx_label : string
+    var focused_button : int32
+    var last_render_area : tui.Rect
+
+    fn init(desk : tui.Desktop, win : tui.Window, wallet : WalletDocument, i18n : I18n, tx_id : string, tx_label : string) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.wallet = wallet
+        self.i18n = i18n
+        self.tx_id = tx_id
+        self.tx_label = tx_label
+        self.focused_button = 0
+        self.last_render_area = tui.Rect(0, 0, 0, 0)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+        self.last_render_area = area
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var warn_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+        var name_style : tui.Style = tui.Style(tui.Color.indexed(18), bg_col).bold()
+        var hint_style : tui.Style = tui.Style(tui.Color.indexed(240), bg_col)
+
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 3
+        var max_w : int32 = area.width - 6
+
+        // Message
+        buf.set_string(start_x, area.y + 1, self.i18n.t("dialog.confirm_delete.tx"), warn_style, max_w)
+        buf.set_string(start_x, area.y + 3, "\"" + self.tx_label + "\"", name_style, max_w)
+
+        // Buttons
+        var btn_y : int32 = area.y + 5
+        var b_del_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        var b_can_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+
+        if self.focused_button == 0 {
+            b_del_style = tui.Style(tui.Color.white(), tui.Color.red()).bold()
+        } else {
+            b_can_style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        }
+
+        buf.set_string(area.x + 10, btn_y, "[ " + self.i18n.t("btn.delete") + " ]", b_del_style)
+        buf.set_string(area.x + 32, btn_y, "[ " + self.i18n.t("btn.cancel") + " ]", b_can_style)
+
+        // Hints
+        buf.set_string(start_x, area.y + area.height - 2, self.i18n.t("form.hints"), hint_style, max_w)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.TAB or ev.key == term.Key.BACKTAB or ev.key == term.Key.LEFT or ev.key == term.Key.RIGHT {
+                self.focused_button = 1 - self.focused_button
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.ENTER or ev.ch == ' ' {
+                if self.focused_button == 0 {
+                    self.wallet.delete_transaction(self.tx_id)
+                    DesktopActions.transactions_changed = true
+                }
+                self.desk.remove_window(self.win)
+                return true
+            } else if ev.key == term.Key.ESCAPE {
+                self.desk.remove_window(self.win)
+                return true
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                var btn_y : int32 = self.last_render_area.y + 5
+                if ev.mouse_y == btn_y {
+                    if ev.mouse_x >= (self.last_render_area.x + 8) and ev.mouse_x <= (self.last_render_area.x + 26) {
+                        self.wallet.delete_transaction(self.tx_id)
+                        DesktopActions.transactions_changed = true
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                    if ev.mouse_x >= (self.last_render_area.x + 30) and ev.mouse_x <= (self.last_render_area.x + 48) {
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+class ConfirmDeleteTransactionDialogWindow {
+    var win : tui.Window
+    var view : ConfirmDeleteTransactionView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n, tx_id : string, tx_label : string) -> ConfirmDeleteTransactionDialogWindow {
+        var dlg : ConfirmDeleteTransactionDialogWindow = ConfirmDeleteTransactionDialogWindow()
+        dlg.win = tui.Window(i18n.t("dialog.confirm_delete.title"), tui.Rect(11, 6, 58, 10))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = ConfirmDeleteTransactionView(desk, dlg.win, wallet, i18n, tx_id, tx_label)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 3. Currency deletion confirmation dialog
+// ===========================================================================
+
+class ConfirmDeleteCurrencyView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var wallet : WalletDocument
+    var i18n : I18n
+    var cur_code : string
+    var cur_name : string
+    var focused_button : int32
+    var last_render_area : tui.Rect
+
+    fn init(desk : tui.Desktop, win : tui.Window, wallet : WalletDocument, i18n : I18n, cur_code : string, cur_name : string) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.wallet = wallet
+        self.i18n = i18n
+        self.cur_code = cur_code
+        self.cur_name = cur_name
+        self.focused_button = 0
+        self.last_render_area = tui.Rect(0, 0, 0, 0)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+        self.last_render_area = area
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var warn_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+        var name_style : tui.Style = tui.Style(tui.Color.indexed(18), bg_col).bold()
+        var hint_style : tui.Style = tui.Style(tui.Color.indexed(240), bg_col)
+
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 3
+        var max_w : int32 = area.width - 6
+
+        // Message
+        buf.set_string(start_x, area.y + 1, self.i18n.t("dialog.confirm_delete.cur"), warn_style, max_w)
+        buf.set_string(start_x, area.y + 3, "\"" + self.cur_code + " - " + self.cur_name + "\"", name_style, max_w)
+
+        // Buttons
+        var btn_y : int32 = area.y + 5
+        var b_del_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        var b_can_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+
+        if self.focused_button == 0 {
+            b_del_style = tui.Style(tui.Color.white(), tui.Color.red()).bold()
+        } else {
+            b_can_style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        }
+
+        buf.set_string(area.x + 10, btn_y, "[ " + self.i18n.t("btn.delete") + " ]", b_del_style)
+        buf.set_string(area.x + 32, btn_y, "[ " + self.i18n.t("btn.cancel") + " ]", b_can_style)
+
+        // Hints
+        buf.set_string(start_x, area.y + area.height - 2, self.i18n.t("form.hints"), hint_style, max_w)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.TAB or ev.key == term.Key.BACKTAB or ev.key == term.Key.LEFT or ev.key == term.Key.RIGHT {
+                self.focused_button = 1 - self.focused_button
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.ENTER or ev.ch == ' ' {
+                if self.focused_button == 0 {
+                    self.wallet.delete_currency(self.cur_code)
+                    DesktopActions.currencies_changed = true
+                }
+                self.desk.remove_window(self.win)
+                return true
+            } else if ev.key == term.Key.ESCAPE {
+                self.desk.remove_window(self.win)
+                return true
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                var btn_y : int32 = self.last_render_area.y + 5
+                if ev.mouse_y == btn_y {
+                    if ev.mouse_x >= (self.last_render_area.x + 8) and ev.mouse_x <= (self.last_render_area.x + 26) {
+                        self.wallet.delete_currency(self.cur_code)
+                        DesktopActions.currencies_changed = true
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                    if ev.mouse_x >= (self.last_render_area.x + 30) and ev.mouse_x <= (self.last_render_area.x + 48) {
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+class ConfirmDeleteCurrencyDialogWindow {
+    var win : tui.Window
+    var view : ConfirmDeleteCurrencyView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n, cur_code : string, cur_name : string) -> ConfirmDeleteCurrencyDialogWindow {
+        var dlg : ConfirmDeleteCurrencyDialogWindow = ConfirmDeleteCurrencyDialogWindow()
+        dlg.win = tui.Window(i18n.t("dialog.confirm_delete.title"), tui.Rect(11, 6, 58, 10))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = ConfirmDeleteCurrencyView(desk, dlg.win, wallet, i18n, cur_code, cur_name)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 4. Category edit form
+// ===========================================================================
+
+class CategoryDialogView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var wallet : WalletDocument
+    var i18n : I18n
+    var is_new : bool
+    var editing_cat : Category
+
+    var kind_index : int32
+    var input_name : tui.TextInput
+    var input_desc : tui.TextInput
+    var focused_field : int32
+    var last_render_area : tui.Rect
+
+    fn init(desk : tui.Desktop, win : tui.Window, wallet : WalletDocument, i18n : I18n, is_new : bool, editing_cat : Category) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.wallet = wallet
+        self.i18n = i18n
+        self.is_new = is_new
+        self.editing_cat = editing_cat
+        self.last_render_area = tui.Rect(0, 0, 0, 0)
+
+        self.kind_index = 0
+        if editing_cat.kind == "INCOME" {
+            self.kind_index = 1
+        } else if editing_cat.kind == "TRANSFER" {
+            self.kind_index = 2
+        }
+
+        self.input_name = tui.TextInput()
+        self.input_name.set_text(editing_cat.name)
+
+        self.input_desc = tui.TextInput()
+        self.input_desc.set_text(editing_cat.description)
+
+        if is_new {
+            self.focused_field = 0
+        } else {
+            self.focused_field = 1
+        }
+    }
+
+    fn save_and_close() var {
+        var name_val : string = self.input_name.get_text().trim()
+        if name_val.len() == 0 {
+            self.focused_field = 1
+            self.is_dirty = true
+            return
+        }
+
+        var desc_val : string = self.input_desc.get_text().trim()
+        var k_str : string = "EXPENSE"
+        if self.kind_index == 1 { k_str = "INCOME" }
+        if self.kind_index == 2 { k_str = "TRANSFER" }
+
+        if self.is_new {
+            var new_id : string = "cat_" + "{self.wallet.categories.len() + 1}"
+            var new_cat : Category = Category(new_id, name_val, k_str, "", "", desc_val)
+            self.wallet.add_category(new_cat)
+        } else {
+            var upd_cat : Category = Category(self.editing_cat.id, name_val, k_str, self.editing_cat.icon, self.editing_cat.color, desc_val)
+            self.wallet.update_category(upd_cat)
+        }
+
+        DesktopActions.categories_changed = true
+        self.desk.remove_window(self.win)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+        self.last_render_area = area
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var label_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var hint_style : tui.Style = tui.Style(tui.Color.indexed(240), bg_col)
+
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 3
+        var val_x : int32 = area.x + 18
+        var val_w : int32 = area.width - 22
+        if val_w < 20 { val_w = 20 }
+
+        // 1. Type field
+        buf.set_string(start_x, area.y + 1, self.i18n.t("form.kind"), label_style)
+        var kind_str : string = " [◄  " + self.i18n.t("form.kind.expense") + "  ►] "
+        if self.kind_index == 1 {
+            kind_str = " [◄  " + self.i18n.t("form.kind.income") + "  ►] "
+        } else if self.kind_index == 2 {
+            kind_str = " [◄  " + self.i18n.t("form.kind.transfer") + "  ►] "
+        }
+
+        var kind_st : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        if self.focused_field == 0 {
+            kind_st = tui.Style(tui.Color.black(), tui.Color.cyan()).bold()
+        }
+        buf.set_string(val_x, area.y + 1, kind_str, kind_st)
+
+        // 2. Name field
+        buf.set_string(start_x, area.y + 3, self.i18n.t("form.name"), label_style)
+        self.input_name.is_focused = (self.focused_field == 1)
+        var r_name : tui.Rect = tui.Rect(val_x, area.y + 3, val_w, 1)
+        self.input_name.render(r_name, buf)
+
+        // 3. Description field
+        buf.set_string(start_x, area.y + 5, self.i18n.t("form.description"), label_style)
+        self.input_desc.is_focused = (self.focused_field == 2)
+        var r_desc : tui.Rect = tui.Rect(val_x, area.y + 5, val_w, 1)
+        self.input_desc.render(r_desc, buf)
+
+        // 4. Save / Cancel buttons
+        var btn_y : int32 = area.y + 8
+        var b_save_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        var b_cancel_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+
+        if self.focused_field == 3 {
+            b_save_style = tui.Style(tui.Color.white(), tui.Color.green()).bold()
+        } else if self.focused_field == 4 {
+            b_cancel_style = tui.Style(tui.Color.white(), tui.Color.red()).bold()
+        }
+
+        buf.set_string(area.x + 14, btn_y, "[ " + self.i18n.t("btn.save") + " ]", b_save_style)
+        buf.set_string(area.x + 36, btn_y, "[ " + self.i18n.t("btn.cancel") + " ]", b_cancel_style)
+
+        // Hints
+        buf.set_string(start_x, area.y + area.height - 2, self.i18n.t("form.hints"), hint_style, area.width - 6)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.TAB or ev.key == term.Key.DOWN {
+                self.focused_field = (self.focused_field + 1) % 5
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.UP or ev.key == term.Key.BACKTAB {
+                self.focused_field = (self.focused_field + 4) % 5
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.ESCAPE {
+                self.desk.remove_window(self.win)
+                return true
+            }
+
+            if self.focused_field == 0 {
+                if ev.key == term.Key.LEFT {
+                    self.kind_index = (self.kind_index + 2) % 3
+                    self.is_dirty = true
+                    return true
+                } else if ev.key == term.Key.RIGHT or ev.ch == ' ' {
+                    self.kind_index = (self.kind_index + 1) % 3
+                    self.is_dirty = true
+                    return true
+                } else if ev.key == term.Key.ENTER {
+                    self.focused_field = 1
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 1 {
+                if ev.key == term.Key.ENTER {
+                    self.focused_field = 2
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_name.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 2 {
+                if ev.key == term.Key.ENTER {
+                    self.focused_field = 3
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_desc.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 3 {
+                if ev.key == term.Key.ENTER or ev.ch == ' ' {
+                    self.save_and_close()
+                    return true
+                }
+            } else if self.focused_field == 4 {
+                if ev.key == term.Key.ENTER or ev.ch == ' ' {
+                    self.desk.remove_window(self.win)
+                    return true
+                }
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                if ev.mouse_y == (self.last_render_area.y + 1) and ev.mouse_x >= (self.last_render_area.x + 18) and ev.mouse_x <= (self.last_render_area.x + 40) {
+                    self.kind_index = (self.kind_index + 1) % 3
+                    self.focused_field = 0
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_name.handle_event(ev) {
+                    self.focused_field = 1
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_desc.handle_event(ev) {
+                    self.focused_field = 2
+                    self.is_dirty = true
+                    return true
+                }
+                var btn_y : int32 = self.last_render_area.y + 8
+                if ev.mouse_y == btn_y {
+                    if ev.mouse_x >= (self.last_render_area.x + 12) and ev.mouse_x <= (self.last_render_area.x + 30) {
+                        self.save_and_close()
+                        return true
+                    }
+                    if ev.mouse_x >= (self.last_render_area.x + 34) and ev.mouse_x <= (self.last_render_area.x + 52) {
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+class CategoryDialogWindow {
+    var win : tui.Window
+    var view : CategoryDialogView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n, is_new : bool, editing_cat : Category) -> CategoryDialogWindow {
+        var title : string = i18n.t("dialog.category.new.title")
+        if not is_new {
+            title = i18n.t("dialog.category.edit.title")
+        }
+        var dlg : CategoryDialogWindow = CategoryDialogWindow()
+        dlg.win = tui.Window(title, tui.Rect(9, 4, 64, 13))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = CategoryDialogView(desk, dlg.win, wallet, i18n, is_new, editing_cat)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 5. Currency edit form
+// ===========================================================================
+
+class CurrencyDialogView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var wallet : WalletDocument
+    var i18n : I18n
+    var is_new : bool
+    var editing_cur : Currency
+
+    var input_code : tui.TextInput
+    var input_symbol : tui.TextInput
+    var input_name : tui.TextInput
+    var input_decimals : tui.TextInput
+    var focused_field : int32
+    var last_render_area : tui.Rect
+
+    fn init(desk : tui.Desktop, win : tui.Window, wallet : WalletDocument, i18n : I18n, is_new : bool, editing_cur : Currency) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.wallet = wallet
+        self.i18n = i18n
+        self.is_new = is_new
+        self.editing_cur = editing_cur
+        self.last_render_area = tui.Rect(0, 0, 0, 0)
+
+        self.input_code = tui.TextInput()
+        self.input_symbol = tui.TextInput()
+        self.input_name = tui.TextInput()
+        self.input_decimals = tui.TextInput()
+
+        if is_new {
+            self.input_decimals.set_text("2")
+            self.input_decimals.select_all()
+            self.focused_field = 0
+        } else {
+            self.input_code.set_text(editing_cur.code)
+            self.input_symbol.set_text(editing_cur.symbol)
+            self.input_name.set_text(editing_cur.name)
+            self.input_decimals.set_text("{editing_cur.decimals}")
+            self.input_decimals.select_all()
+            self.focused_field = 1
+        }
+    }
+
+    fn save_and_close() var {
+        var code_val : string = self.input_code.get_text().trim()
+        if code_val.len() == 0 {
+            self.focused_field = 0
+            self.is_dirty = true
+            return
+        }
+
+        var sym_val : string = self.input_symbol.get_text().trim()
+        var name_val : string = self.input_name.get_text().trim()
+        if name_val.len() == 0 { name_val = code_val }
+
+        var dec_str : string = self.input_decimals.get_text().trim()
+        var dec_val : int32 = 2
+        try {
+            dec_val = dec_str.parse_int32()
+        } catch {
+            dec_val = 2
+        }
+
+        if self.is_new {
+            var new_cur : Currency = Currency(code_val, name_val, sym_val, dec_val, "")
+            self.wallet.add_currency(new_cur)
+        } else {
+            var upd_cur : Currency = Currency(self.editing_cur.code, name_val, sym_val, dec_val, self.editing_cur.description)
+            self.wallet.update_currency(upd_cur)
+        }
+
+        DesktopActions.currencies_changed = true
+        self.desk.remove_window(self.win)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+        self.last_render_area = area
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var label_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var hint_style : tui.Style = tui.Style(tui.Color.indexed(240), bg_col)
+
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 3
+        var val_x : int32 = area.x + 24
+        var max_val_w : int32 = area.width - 28
+        if max_val_w < 15 { max_val_w = 15 }
+
+        // 1. ISO code field
+        buf.set_string(start_x, area.y + 1, self.i18n.t("form.currency.code"), label_style)
+        self.input_code.is_focused = (self.focused_field == 0)
+        var r_code : tui.Rect = tui.Rect(val_x, area.y + 1, 10, 1)
+        self.input_code.render(r_code, buf)
+
+        // 2. Symbol field
+        buf.set_string(start_x, area.y + 3, self.i18n.t("form.currency.symbol"), label_style)
+        self.input_symbol.is_focused = (self.focused_field == 1)
+        var r_sym : tui.Rect = tui.Rect(val_x, area.y + 3, 10, 1)
+        self.input_symbol.render(r_sym, buf)
+
+        // 3. Name field
+        buf.set_string(start_x, area.y + 5, self.i18n.t("form.currency.name"), label_style)
+        self.input_name.is_focused = (self.focused_field == 2)
+        var r_name : tui.Rect = tui.Rect(val_x, area.y + 5, max_val_w, 1)
+        self.input_name.render(r_name, buf)
+
+        // 4. Decimals field
+        buf.set_string(start_x, area.y + 7, self.i18n.t("form.currency.decimals"), label_style)
+        self.input_decimals.is_focused = (self.focused_field == 3)
+        var r_dec : tui.Rect = tui.Rect(val_x, area.y + 7, 8, 1)
+        self.input_decimals.render(r_dec, buf)
+
+        // 5. Save / Cancel buttons
+        var btn_y : int32 = area.y + 10
+        var b_save_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        var b_cancel_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+
+        if self.focused_field == 4 {
+            b_save_style = tui.Style(tui.Color.white(), tui.Color.green()).bold()
+        } else if self.focused_field == 5 {
+            b_cancel_style = tui.Style(tui.Color.white(), tui.Color.red()).bold()
+        }
+
+        buf.set_string(area.x + 14, btn_y, "[ " + self.i18n.t("btn.save") + " ]", b_save_style)
+        buf.set_string(area.x + 36, btn_y, "[ " + self.i18n.t("btn.cancel") + " ]", b_cancel_style)
+
+        // Hints
+        buf.set_string(start_x, area.y + area.height - 2, self.i18n.t("form.hints"), hint_style, area.width - 6)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.TAB or ev.key == term.Key.DOWN {
+                self.focused_field = (self.focused_field + 1) % 6
+                if self.focused_field == 3 {
+                    self.input_decimals.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.UP or ev.key == term.Key.BACKTAB {
+                self.focused_field = (self.focused_field + 5) % 6
+                if self.focused_field == 3 {
+                    self.input_decimals.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.ESCAPE {
+                self.desk.remove_window(self.win)
+                return true
+            }
+
+            if self.focused_field == 0 {
+                if ev.key == term.Key.ENTER {
+                    self.focused_field = 1
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_code.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 1 {
+                if ev.key == term.Key.ENTER {
+                    self.focused_field = 2
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_symbol.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 2 {
+                if ev.key == term.Key.ENTER {
+                    self.focused_field = 3
+                    self.input_decimals.select_all()
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_name.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 3 {
+                if ev.key == term.Key.ENTER {
+                    self.focused_field = 4
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_decimals.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 4 {
+                if ev.key == term.Key.ENTER or ev.ch == ' ' {
+                    self.save_and_close()
+                    return true
+                }
+            } else if self.focused_field == 5 {
+                if ev.key == term.Key.ENTER or ev.ch == ' ' {
+                    self.desk.remove_window(self.win)
+                    return true
+                }
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                if self.input_code.handle_event(ev) {
+                    self.focused_field = 0
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_symbol.handle_event(ev) {
+                    self.focused_field = 1
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_name.handle_event(ev) {
+                    self.focused_field = 2
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_decimals.handle_event(ev) {
+                    self.focused_field = 3
+                    self.is_dirty = true
+                    return true
+                }
+                var btn_y : int32 = self.last_render_area.y + 10
+                if ev.mouse_y == btn_y {
+                    if ev.mouse_x >= (self.last_render_area.x + 12) and ev.mouse_x <= (self.last_render_area.x + 30) {
+                        self.save_and_close()
+                        return true
+                    }
+                    if ev.mouse_x >= (self.last_render_area.x + 34) and ev.mouse_x <= (self.last_render_area.x + 52) {
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+class CurrencyDialogWindow {
+    var win : tui.Window
+    var view : CurrencyDialogView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n, is_new : bool, editing_cur : Currency) -> CurrencyDialogWindow {
+        var title : string = i18n.t("dialog.currency.new.title")
+        if not is_new {
+            title = i18n.t("dialog.currency.edit.title")
+        }
+        var dlg : CurrencyDialogWindow = CurrencyDialogWindow()
+        dlg.win = tui.Window(title, tui.Rect(9, 3, 64, 15))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = CurrencyDialogView(desk, dlg.win, wallet, i18n, is_new, editing_cur)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 6. Bank account deletion confirmation dialog
+// ===========================================================================
+
+class ConfirmDeleteAccountView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var wallet : WalletDocument
+    var i18n : I18n
+    var acc_id : string
+    var acc_name : string
+    var focused_button : int32
+    var last_render_area : tui.Rect
+
+    fn init(desk : tui.Desktop, win : tui.Window, wallet : WalletDocument, i18n : I18n, acc_id : string, acc_name : string) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.wallet = wallet
+        self.i18n = i18n
+        self.acc_id = acc_id
+        self.acc_name = acc_name
+        self.focused_button = 0
+        self.last_render_area = tui.Rect(0, 0, 0, 0)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+        self.last_render_area = area
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var warn_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+        var name_style : tui.Style = tui.Style(tui.Color.indexed(18), bg_col).bold()
+        var hint_style : tui.Style = tui.Style(tui.Color.indexed(240), bg_col)
+
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 3
+        var max_w : int32 = area.width - 6
+
+        // Message
+        buf.set_string(start_x, area.y + 1, self.i18n.t("dialog.confirm_delete.acc"), warn_style, max_w)
+        buf.set_string(start_x, area.y + 3, "\"" + self.acc_name + "\"", name_style, max_w)
+
+        // Buttons
+        var btn_y : int32 = area.y + 5
+        var b_del_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        var b_can_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+
+        if self.focused_button == 0 {
+            b_del_style = tui.Style(tui.Color.white(), tui.Color.red()).bold()
+        } else {
+            b_can_style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        }
+
+        buf.set_string(area.x + 10, btn_y, "[ " + self.i18n.t("btn.delete") + " ]", b_del_style)
+        buf.set_string(area.x + 32, btn_y, "[ " + self.i18n.t("btn.cancel") + " ]", b_can_style)
+
+        // Hints
+        buf.set_string(start_x, area.y + area.height - 2, self.i18n.t("form.hints"), hint_style, max_w)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.TAB or ev.key == term.Key.BACKTAB or ev.key == term.Key.LEFT or ev.key == term.Key.RIGHT {
+                self.focused_button = 1 - self.focused_button
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.ENTER or ev.ch == ' ' {
+                if self.focused_button == 0 {
+                    self.wallet.delete_account(self.acc_id)
+                    DesktopActions.accounts_changed = true
+                }
+                self.desk.remove_window(self.win)
+                return true
+            } else if ev.key == term.Key.ESCAPE {
+                self.desk.remove_window(self.win)
+                return true
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                var btn_y : int32 = self.last_render_area.y + 5
+                if ev.mouse_y == btn_y {
+                    if ev.mouse_x >= (self.last_render_area.x + 8) and ev.mouse_x <= (self.last_render_area.x + 26) {
+                        self.wallet.delete_account(self.acc_id)
+                        DesktopActions.accounts_changed = true
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                    if ev.mouse_x >= (self.last_render_area.x + 30) and ev.mouse_x <= (self.last_render_area.x + 48) {
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+class ConfirmDeleteAccountDialogWindow {
+    var win : tui.Window
+    var view : ConfirmDeleteAccountView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n, acc_id : string, acc_name : string) -> ConfirmDeleteAccountDialogWindow {
+        var dlg : ConfirmDeleteAccountDialogWindow = ConfirmDeleteAccountDialogWindow()
+        dlg.win = tui.Window(i18n.t("dialog.confirm_delete.title"), tui.Rect(11, 6, 58, 10))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = ConfirmDeleteAccountView(desk, dlg.win, wallet, i18n, acc_id, acc_name)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 7. Bank account edit form
+// ===========================================================================
+
+class AccountDialogView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var wallet : WalletDocument
+    var i18n : I18n
+    var is_new : bool
+    var editing_acc : Account
+
+    var kind_index : int32
+    var curr_index : int32
+    var input_name : tui.TextInput
+    var input_init_bal : tui.TextInput
+    var input_desc : tui.TextInput
+    var focused_field : int32
+    var last_render_area : tui.Rect
+
+    fn init(desk : tui.Desktop, win : tui.Window, wallet : WalletDocument, i18n : I18n, is_new : bool, editing_acc : Account) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.wallet = wallet
+        self.i18n = i18n
+        self.is_new = is_new
+        self.editing_acc = editing_acc
+        self.last_render_area = tui.Rect(0, 0, 0, 0)
+
+        self.kind_index = 0
+        if editing_acc.kind == "SAVINGS" {
+            self.kind_index = 1
+        } else if editing_acc.kind == "INVESTMENT" {
+            self.kind_index = 2
+        } else if editing_acc.kind == "CREDIT_CARD" {
+            self.kind_index = 3
+        } else if editing_acc.kind == "CASH" {
+            self.kind_index = 4
+        }
+
+        self.curr_index = 0
+        var i : int32 = 0
+        while i < wallet.currencies.len() {
+            if wallet.currencies[i].code == editing_acc.currency {
+                self.curr_index = i
+                break
+            }
+            i = i + 1
+        }
+
+        self.input_name = tui.TextInput()
+        self.input_init_bal = tui.TextInput()
+        self.input_desc = tui.TextInput()
+
+        if is_new {
+            self.input_init_bal.set_text("0.00")
+            self.input_init_bal.select_all()
+            self.focused_field = 0
+        } else {
+            self.input_name.set_text(editing_acc.name)
+            self.input_init_bal.set_text("{editing_acc.initial_balance:0.2f}")
+            self.input_init_bal.select_all()
+            self.input_desc.set_text(editing_acc.description)
+            self.focused_field = 0
+        }
+    }
+
+    fn save_and_close() var {
+        var name_val : string = self.input_name.get_text().trim()
+        if name_val.len() == 0 {
+            self.focused_field = 0
+            self.is_dirty = true
+            return
+        }
+
+        var kind_str : string = "CHECKING"
+        var icon_str : string = "💳"
+        if self.kind_index == 1 {
+            kind_str = "SAVINGS"
+            icon_str = "🏦"
+        } else if self.kind_index == 2 {
+            kind_str = "INVESTMENT"
+            icon_str = "📈"
+        } else if self.kind_index == 3 {
+            kind_str = "CREDIT_CARD"
+            icon_str = "💳"
+        } else if self.kind_index == 4 {
+            kind_str = "CASH"
+            icon_str = "💵"
+        }
+
+        var curr_str : string = "EUR"
+        if self.curr_index >= 0 and self.curr_index < self.wallet.currencies.len() {
+            curr_str = self.wallet.currencies[self.curr_index].code
+        }
+
+        var bal_str : string = self.input_init_bal.get_text().trim()
+        var init_bal : float64 = 0.0
+        try {
+            init_bal = bal_str.parse_float64()
+        } catch {
+            init_bal = 0.0
+        }
+
+        var desc_val : string = self.input_desc.get_text().trim()
+
+        if self.is_new {
+            var new_id : string = "acc_" + "{self.wallet.accounts.len() + 1}"
+            var new_acc : Account = Account(new_id, name_val, kind_str, curr_str, icon_str, "blue", desc_val, init_bal, "2026-10-10")
+            self.wallet.add_account(new_acc)
+        } else {
+            var upd_acc : Account = Account(self.editing_acc.id, name_val, kind_str, curr_str, icon_str, self.editing_acc.color, desc_val, init_bal, self.editing_acc.opening_date)
+            self.wallet.update_account(upd_acc)
+        }
+
+        DesktopActions.accounts_changed = true
+        self.desk.remove_window(self.win)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+        self.last_render_area = area
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var label_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var hint_style : tui.Style = tui.Style(tui.Color.indexed(240), bg_col)
+
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 3
+        var val_x : int32 = area.x + 22
+        var max_val_w : int32 = area.width - 26
+        if max_val_w < 15 { max_val_w = 15 }
+
+        // 1. Account name
+        buf.set_string(start_x, area.y + 1, self.i18n.t("form.account.name"), label_style)
+        self.input_name.is_focused = (self.focused_field == 0)
+        var r_name : tui.Rect = tui.Rect(val_x, area.y + 1, max_val_w, 1)
+        self.input_name.render(r_name, buf)
+
+        // 2. Account type
+        buf.set_string(start_x, area.y + 3, self.i18n.t("form.account.type"), label_style)
+        var kind_label : string = self.i18n.t("acc.type.checking")
+        if self.kind_index == 1 { kind_label = self.i18n.t("acc.type.savings") }
+        else if self.kind_index == 2 { kind_label = self.i18n.t("acc.type.investment") }
+        else if self.kind_index == 3 { kind_label = self.i18n.t("acc.type.credit_card") }
+        else if self.kind_index == 4 { kind_label = self.i18n.t("acc.type.cash") }
+
+        var kind_str : string = " [◄  " + kind_label + "  ►] "
+        var kind_st : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        if self.focused_field == 1 {
+            kind_st = tui.Style(tui.Color.black(), tui.Color.cyan()).bold()
+        }
+        buf.set_string(val_x, area.y + 3, kind_str, kind_st)
+
+        // 3. Currency
+        buf.set_string(start_x, area.y + 5, self.i18n.t("form.account.currency"), label_style)
+        var curr_code : string = "EUR"
+        if self.curr_index >= 0 and self.curr_index < self.wallet.currencies.len() {
+            var c_item : Currency = self.wallet.currencies[self.curr_index]
+            curr_code = c_item.code + " (" + c_item.symbol + ")"
+        }
+        var curr_str : string = " [◄  " + curr_code + "  ►] "
+        var curr_st : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        if self.focused_field == 2 {
+            curr_st = tui.Style(tui.Color.black(), tui.Color.cyan()).bold()
+        }
+        buf.set_string(val_x, area.y + 5, curr_str, curr_st)
+
+        // 4. Initial balance
+        buf.set_string(start_x, area.y + 7, self.i18n.t("form.account.initial_balance"), label_style)
+        self.input_init_bal.is_focused = (self.focused_field == 3)
+        var r_bal : tui.Rect = tui.Rect(val_x, area.y + 7, 16, 1)
+        self.input_init_bal.render(r_bal, buf)
+
+        // 5. Description
+        buf.set_string(start_x, area.y + 9, self.i18n.t("form.account.description"), label_style)
+        self.input_desc.is_focused = (self.focused_field == 4)
+        var r_desc : tui.Rect = tui.Rect(val_x, area.y + 9, max_val_w, 1)
+        self.input_desc.render(r_desc, buf)
+
+        // 6. Save / Cancel buttons
+        var btn_y : int32 = area.y + 12
+        var b_save_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        var b_cancel_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+
+        if self.focused_field == 5 {
+            b_save_style = tui.Style(tui.Color.white(), tui.Color.green()).bold()
+        } else if self.focused_field == 6 {
+            b_cancel_style = tui.Style(tui.Color.white(), tui.Color.red()).bold()
+        }
+
+        buf.set_string(area.x + 16, btn_y, "[ " + self.i18n.t("btn.save") + " ]", b_save_style)
+        buf.set_string(area.x + 38, btn_y, "[ " + self.i18n.t("btn.cancel") + " ]", b_cancel_style)
+
+        // Hints
+        buf.set_string(start_x, area.y + area.height - 2, self.i18n.t("form.hints"), hint_style, area.width - 6)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.TAB or ev.key == term.Key.DOWN {
+                self.focused_field = (self.focused_field + 1) % 7
+                if self.focused_field == 3 {
+                    self.input_init_bal.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.UP or ev.key == term.Key.BACKTAB {
+                self.focused_field = (self.focused_field + 6) % 7
+                if self.focused_field == 3 {
+                    self.input_init_bal.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.ESCAPE {
+                self.desk.remove_window(self.win)
+                return true
+            }
+
+            if self.focused_field == 0 {
+                if ev.key == term.Key.ENTER {
+                    self.focused_field = 1
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_name.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 1 {
+                if ev.key == term.Key.LEFT {
+                    self.kind_index = (self.kind_index + 4) % 5
+                    self.is_dirty = true
+                    return true
+                } else if ev.key == term.Key.RIGHT or ev.ch == ' ' {
+                    self.kind_index = (self.kind_index + 1) % 5
+                    self.is_dirty = true
+                    return true
+                } else if ev.key == term.Key.ENTER {
+                    self.focused_field = 2
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 2 {
+                var c_len : int32 = self.wallet.currencies.len()
+                if c_len > 0 {
+                    if ev.key == term.Key.LEFT {
+                        self.curr_index = (self.curr_index + c_len - 1) % c_len
+                        self.is_dirty = true
+                        return true
+                    } else if ev.key == term.Key.RIGHT or ev.ch == ' ' {
+                        self.curr_index = (self.curr_index + 1) % c_len
+                        self.is_dirty = true
+                        return true
+                    }
+                }
+                if ev.key == term.Key.ENTER {
+                    self.focused_field = 3
+                    self.input_init_bal.select_all()
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 3 {
+                if ev.key == term.Key.ENTER {
+                    self.focused_field = 4
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_init_bal.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 4 {
+                if ev.key == term.Key.ENTER {
+                    self.focused_field = 5
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_desc.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 5 {
+                if ev.key == term.Key.ENTER or ev.ch == ' ' {
+                    self.save_and_close()
+                    return true
+                }
+            } else if self.focused_field == 6 {
+                if ev.key == term.Key.ENTER or ev.ch == ' ' {
+                    self.desk.remove_window(self.win)
+                    return true
+                }
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                if self.input_name.handle_event(ev) {
+                    self.focused_field = 0
+                    self.is_dirty = true
+                    return true
+                }
+                var val_x : int32 = self.last_render_area.x + 22
+                if ev.mouse_y == (self.last_render_area.y + 3) and ev.mouse_x >= val_x and ev.mouse_x <= (val_x + 35) {
+                    self.kind_index = (self.kind_index + 1) % 5
+                    self.focused_field = 1
+                    self.is_dirty = true
+                    return true
+                }
+                if ev.mouse_y == (self.last_render_area.y + 5) and ev.mouse_x >= val_x and ev.mouse_x <= (val_x + 35) {
+                    var c_len : int32 = self.wallet.currencies.len()
+                    if c_len > 0 {
+                        self.curr_index = (self.curr_index + 1) % c_len
+                    }
+                    self.focused_field = 2
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_init_bal.handle_event(ev) {
+                    self.focused_field = 3
+                    self.is_dirty = true
+                    return true
+                }
+                if self.input_desc.handle_event(ev) {
+                    self.focused_field = 4
+                    self.is_dirty = true
+                    return true
+                }
+                var btn_y : int32 = self.last_render_area.y + 12
+                if ev.mouse_y == btn_y {
+                    if ev.mouse_x >= (self.last_render_area.x + 14) and ev.mouse_x <= (self.last_render_area.x + 32) {
+                        self.save_and_close()
+                        return true
+                    }
+                    if ev.mouse_x >= (self.last_render_area.x + 36) and ev.mouse_x <= (self.last_render_area.x + 54) {
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+class AccountDialogWindow {
+    var win : tui.Window
+    var view : AccountDialogView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n, is_new : bool, editing_acc : Account) -> AccountDialogWindow {
+        var title : string = i18n.t("dialog.account.new.title")
+        if not is_new {
+            title = i18n.t("dialog.account.edit.title")
+        }
+        var dlg : AccountDialogWindow = AccountDialogWindow()
+        dlg.win = tui.Window(title, tui.Rect(8, 3, 66, 17))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = AccountDialogView(desk, dlg.win, wallet, i18n, is_new, editing_acc)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 8. Transaction edit form
+// ===========================================================================
+
+class TransactionDialogView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var wallet : WalletDocument
+    var i18n : I18n
+    var is_new : bool
+    var editing_tx : Transaction
+    var account_id : string
+
+    var combo_cat : tui.ComboBox
+    var combo_payee : tui.ComboBox
+    var input_date : tui.DatePicker
+    var input_amount : tui.TextInput
+    var input_desc : tui.TextInput
+    var is_reconciled : bool
+    var focused_field : int32
+    var last_render_area : tui.Rect
+
+    fn init(desk : tui.Desktop, win : tui.Window, wallet : WalletDocument, i18n : I18n, is_new : bool, editing_tx : Transaction) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.wallet = wallet
+        self.i18n = i18n
+        self.is_new = is_new
+        self.editing_tx = editing_tx
+        self.last_render_area = tui.Rect(0, 0, 0, 0)
+        self.account_id = editing_tx.account_id
+
+        var cat_names : array<string, 0> = []
+        var initial_cat_name : string = ""
+        var i : int32 = 0
+        while i < wallet.categories.len() {
+            var c_name : string = wallet.categories[i].name
+            cat_names.append(c_name)
+            if wallet.categories[i].id == editing_tx.category_id {
+                initial_cat_name = c_name
+            }
+            i = i + 1
+        }
+        self.combo_cat = tui.ComboBox(cat_names, "Category...")
+        if initial_cat_name.len() > 0 {
+            self.combo_cat.set_text(initial_cat_name)
+        }
+
+        // The distinct payees / labels already used on this account
+        var payee_names : array<string, 0> = []
+        var ti : int32 = 0
+        while ti < wallet.transactions.len() {
+            var t_item : Transaction = wallet.transactions[ti]
+            if t_item.account_id == self.account_id {
+                var p_val : string = t_item.payee.trim()
+                if p_val.len() > 0 {
+                    var already_in : bool = false
+                    var pi : int32 = 0
+                    while pi < payee_names.len() {
+                        if payee_names[pi] == p_val {
+                            already_in = true
+                            break
+                        }
+                        pi = pi + 1
+                    }
+                    if not already_in {
+                        payee_names.append(p_val)
+                    }
+                }
+            }
+            ti = ti + 1
+        }
+        // Case-insensitive alphabetical sort
+        var s_i : int32 = 0
+        while s_i < payee_names.len() {
+            var s_j : int32 = s_i + 1
+            while s_j < payee_names.len() {
+                if self._to_lower(payee_names[s_j]) < self._to_lower(payee_names[s_i]) {
+                    var tmp_p : string = payee_names[s_i]
+                    payee_names[s_i] = payee_names[s_j]
+                    payee_names[s_j] = tmp_p
+                }
+                s_j = s_j + 1
+            }
+            s_i = s_i + 1
+        }
+        self.combo_payee = tui.ComboBox(payee_names, "Payee / Label...")
+
+        self.input_date = tui.DatePicker()
+        self.input_date.set_locale(i18n.get_language())
+        self.input_amount = tui.TextInput()
+        self.input_desc = tui.TextInput()
+
+        if is_new {
+            var today_str : string = editing_tx.date
+            if today_str.len() == 0 { today_str = "2026-10-13" }
+            self.input_date.set_text(today_str)
+            self.combo_payee.set_text("")
+            self.input_amount.set_text("0.00")
+            self.input_amount.select_all()
+            self.input_desc.set_text("")
+            self.is_reconciled = false
+            self.focused_field = 0
+        } else {
+            self.input_date.set_text(editing_tx.date)
+            self.combo_payee.set_text(editing_tx.payee)
+            var disp_amt : float64 = editing_tx.amount
+            if editing_tx.kind == "EXPENSE" and disp_amt < 0.0 {
+                disp_amt = -disp_amt
+            } else if disp_amt < 0.0 and editing_tx.kind != "INCOME" {
+                disp_amt = -disp_amt
+            }
+            self.input_amount.set_text("{disp_amt:0.2f}")
+            self.input_amount.select_all()
+            self.input_desc.set_text(editing_tx.description)
+            self.is_reconciled = editing_tx.reconciled
+            self.focused_field = 0
+        }
+    }
+
+    fn _to_lower(s : string) -> string {
+        var res : string = ""
+        var i : int32 = 0
+        while i < s.len() {
+            var ch : char = s.char_at(i)
+            res = res + cast<string>(ch.to_lower())
+            i = i + 1
+        }
+        return res
+    }
+
+    fn _check_payee_auto_cat() var {
+        var current_cat : string = self.combo_cat.get_text().trim()
+        if current_cat.len() > 0 {
+            return
+        }
+        var cur_payee : string = self.combo_payee.get_text().trim()
+        if cur_payee.len() == 0 {
+            return
+        }
+        var cur_payee_lower : string = self._to_lower(cur_payee)
+        var found_cat_id : string = ""
+        var ti : int32 = self.wallet.transactions.len() - 1
+        while ti >= 0 {
+            var t_item : Transaction = self.wallet.transactions[ti]
+            if t_item.account_id == self.account_id {
+                var p_val : string = t_item.payee.trim()
+                if self._to_lower(p_val) == cur_payee_lower {
+                    if t_item.category_id.len() > 0 {
+                        found_cat_id = t_item.category_id
+                        break
+                    }
+                }
+            }
+            ti = ti - 1
+        }
+        if found_cat_id.len() > 0 {
+            var cat_obj : Category = self.wallet.get_category_by_id(found_cat_id)
+            if cat_obj.id.len() > 0 and cat_obj.name.len() > 0 {
+                self.combo_cat.set_text(cat_obj.name)
+            }
+        }
+    }
+
+    fn save_and_close() var {
+        var date_val : string = self.input_date.get_text().trim()
+        if date_val.len() == 0 {
+            date_val = "2026-10-13"
+        }
+
+        var payee_val : string = self.combo_payee.get_text().trim()
+        if payee_val.len() == 0 {
+            self.focused_field = 1
+            self.is_dirty = true
+            return
+        }
+
+        var amt_str : string = self.input_amount.get_text().trim()
+        var is_explicit_plus : bool = false
+        if amt_str.starts_with("+") {
+            is_explicit_plus = true
+            amt_str = amt_str[1:amt_str.len()].trim()
+        }
+        amt_str = amt_str.replace(",", ".")
+        var amt_val : float64 = 0.0
+        try {
+            amt_val = amt_str.parse_float64()
+        } catch {
+            amt_val = 0.0
+        }
+
+        var cat_name_val : string = self.combo_cat.get_text().trim()
+        var cat_id : string = ""
+        var ci : int32 = 0
+        while ci < self.wallet.categories.len() {
+            if self.wallet.categories[ci].name == cat_name_val {
+                cat_id = self.wallet.categories[ci].id
+                break
+            }
+            ci = ci + 1
+        }
+        if cat_id.len() == 0 and cat_name_val.len() > 0 {
+            var cj : int32 = 0
+            while cj < self.wallet.categories.len() {
+                var c_name : string = self.wallet.categories[cj].name
+                if c_name.len() == cat_name_val.len() {
+                    var match_ok : bool = true
+                    var k : int32 = 0
+                    while k < c_name.len() {
+                        if c_name[k].to_lower() != cat_name_val[k].to_lower() {
+                            match_ok = false
+                            break
+                        }
+                        k = k + 1
+                    }
+                    if match_ok {
+                        cat_id = self.wallet.categories[cj].id
+                        break
+                    }
+                }
+                cj = cj + 1
+            }
+        }
+        if cat_id.len() == 0 and not self.is_new {
+            cat_id = self.editing_tx.category_id
+        }
+
+        var desc_val : string = self.input_desc.get_text().trim()
+
+        var k_str : string = "EXPENSE"
+        if cat_id.len() > 0 {
+            var cat : Category = self.wallet.get_category_by_id(cat_id)
+            if cat.id.len() > 0 {
+                k_str = cat.kind
+            }
+        } else if not self.is_new and self.editing_tx.kind.len() > 0 {
+            k_str = self.editing_tx.kind
+        }
+
+        var abs_val : float64 = amt_val
+        if abs_val < 0.0 { abs_val = -abs_val }
+
+        if is_explicit_plus {
+            k_str = "INCOME"
+            amt_val = abs_val
+        } else if k_str == "EXPENSE" {
+            amt_val = -abs_val
+        } else if k_str == "INCOME" {
+            amt_val = abs_val
+        } else if k_str == "TRANSFER" {
+            amt_val = -abs_val
+        }
+
+        if self.is_new {
+            var new_id : string = "tx_" + "{self.wallet.transactions.len() + 1}"
+            var new_tx : Transaction = Transaction(new_id, self.account_id, date_val, payee_val, desc_val, cat_id, amt_val, k_str, self.is_reconciled, "")
+            self.wallet.add_transaction(new_tx)
+        } else {
+            var upd_tx : Transaction = Transaction(self.editing_tx.id, self.account_id, date_val, payee_val, desc_val, cat_id, amt_val, k_str, self.is_reconciled, self.editing_tx.transfer_account_id)
+            self.wallet.update_transaction(upd_tx)
+        }
+
+        DesktopActions.transactions_changed = true
+        self.desk.remove_window(self.win)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+        self.last_render_area = area
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var label_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 3
+        var val_x : int32 = area.x + 22
+        var max_val_w : int32 = area.width - 26
+        if max_val_w < 15 { max_val_w = 15 }
+
+        // 1. Date
+        buf.set_string(start_x, area.y + 1, self.i18n.t("form.tx.date"), label_style)
+        self.input_date.is_focused = (self.focused_field == 0)
+        var r_date : tui.Rect = tui.Rect(val_x, area.y + 1, 16, 1)
+        self.input_date.render(r_date, buf)
+
+        // 2. Payee / label
+        buf.set_string(start_x, area.y + 3, self.i18n.t("form.tx.payee"), label_style)
+        var r_payee : tui.Rect = tui.Rect(val_x, area.y + 3, max_val_w, 1)
+
+        // 3. Category label
+        buf.set_string(start_x, area.y + 5, self.i18n.t("form.tx.category"), label_style)
+        var r_cat : tui.Rect = tui.Rect(val_x, area.y + 5, max_val_w, 1)
+
+        // 4. Amount
+        buf.set_string(start_x, area.y + 7, self.i18n.t("form.tx.amount"), label_style)
+        self.input_amount.is_focused = (self.focused_field == 3)
+        var r_amt : tui.Rect = tui.Rect(val_x, area.y + 7, 16, 1)
+        self.input_amount.render(r_amt, buf)
+
+        // 5. Reconciled
+        buf.set_string(start_x, area.y + 9, self.i18n.t("form.tx.cleared"), label_style)
+        var rec_box : string = "[ ] Not cleared"
+        if self.is_reconciled {
+            rec_box = "[X] Cleared"
+        }
+        var rec_st : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        if self.focused_field == 4 {
+            rec_st = tui.Style(tui.Color.black(), tui.Color.cyan()).bold()
+        }
+        buf.set_string(val_x, area.y + 9, " " + rec_box + " ", rec_st)
+
+        // 6. Description / Notes
+        buf.set_string(start_x, area.y + 11, self.i18n.t("form.account.description"), label_style)
+        self.input_desc.is_focused = (self.focused_field == 5)
+        var r_desc : tui.Rect = tui.Rect(val_x, area.y + 11, max_val_w, 1)
+        self.input_desc.render(r_desc, buf)
+
+        // Confirm / Cancel buttons
+        var btn_y : int32 = area.y + 13
+        var val_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(28))
+        if self.focused_field == 6 {
+            val_style = tui.Style(tui.Color.black(), tui.Color.cyan()).bold()
+        }
+        buf.set_string(area.x + 14, btn_y, "  [ Confirm ]  ", val_style)
+
+        var cancel_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        if self.focused_field == 7 {
+            cancel_style = tui.Style(tui.Color.black(), tui.Color.cyan()).bold()
+        }
+        buf.set_string(area.x + 34, btn_y, "  [ Cancel ]   ", cancel_style)
+
+        // 2b & 3b. Payee and category drop-down lists
+        // When combo_payee is open or focused, combo_cat is drawn first and combo_payee last, so that its drop-down list lies on top
+        self.combo_payee.is_focused = (self.focused_field == 1)
+        self.combo_cat.is_focused = (self.focused_field == 2)
+        if self.combo_payee.is_open or self.focused_field == 1 {
+            self.combo_cat.render(r_cat, buf)
+            self.combo_payee.render(r_payee, buf)
+        } else {
+            self.combo_payee.render(r_payee, buf)
+            self.combo_cat.render(r_cat, buf)
+        }
+
+        // 3c. The DatePicker is drawn last of all when its calendar is open
+        if self.input_date.is_open {
+            self.input_date.render(r_date, buf)
+        }
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            // An open date calendar takes every key
+            if self.input_date.is_open {
+                if self.input_date.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            }
+
+            // The payee drop-down list is open
+            if self.focused_field == 1 and self.combo_payee.is_open {
+                if ev.key == term.Key.TAB {
+                    self.combo_payee.close_dropdown()
+                    self.focused_field = 2
+                    self._check_payee_auto_cat()
+                    self.is_dirty = true
+                    return true
+                }
+                if self.combo_payee.handle_event(ev) {
+                    if self.combo_payee.is_activated {
+                        self.combo_payee.is_activated = false
+                        self._check_payee_auto_cat()
+                    }
+                    self.is_dirty = true
+                    return true
+                }
+            }
+
+            // The category drop-down list is open
+            if self.focused_field == 2 and self.combo_cat.is_open {
+                if ev.key == term.Key.TAB {
+                    self.combo_cat.close_dropdown()
+                    self.focused_field = 3
+                    self.input_amount.select_all()
+                    self.is_dirty = true
+                    return true
+                }
+                if self.combo_cat.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            }
+
+            // ENTER confirms and closes the form, like the Confirm button
+            if ev.key == term.Key.ENTER {
+                if self.focused_field == 7 {
+                    self.desk.remove_window(self.win)
+                    return true
+                }
+                self.save_and_close()
+                return true
+            }
+
+            if ev.key == term.Key.TAB {
+                self.input_date.close_calendar()
+                self.combo_payee.close_dropdown()
+                self.combo_cat.close_dropdown()
+                if self.focused_field == 1 {
+                    self._check_payee_auto_cat()
+                }
+                self.focused_field = (self.focused_field + 1) % 8
+                if self.focused_field == 3 {
+                    self.input_amount.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.BACKTAB {
+                self.input_date.close_calendar()
+                self.combo_payee.close_dropdown()
+                self.combo_cat.close_dropdown()
+                if self.focused_field == 1 {
+                    self._check_payee_auto_cat()
+                }
+                self.focused_field = (self.focused_field + 7) % 8
+                if self.focused_field == 3 {
+                    self.input_amount.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.DOWN {
+                if self.focused_field == 0 {
+                    if self.input_date.handle_event(ev) {
+                        self.is_dirty = true
+                        return true
+                    }
+                } else if self.focused_field == 1 {
+                    self.combo_payee.open_dropdown()
+                    self.is_dirty = true
+                    return true
+                } else if self.focused_field == 2 {
+                    self.combo_cat.open_dropdown()
+                    self.is_dirty = true
+                    return true
+                }
+                self.combo_payee.close_dropdown()
+                self.combo_cat.close_dropdown()
+                if self.focused_field == 1 {
+                    self._check_payee_auto_cat()
+                }
+                self.focused_field = (self.focused_field + 1) % 8
+                if self.focused_field == 3 {
+                    self.input_amount.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.UP {
+                if self.focused_field == 0 {
+                    if self.input_date.handle_event(ev) {
+                        self.is_dirty = true
+                        return true
+                    }
+                }
+                self.combo_payee.close_dropdown()
+                self.combo_cat.close_dropdown()
+                if self.focused_field == 1 {
+                    self._check_payee_auto_cat()
+                }
+                self.focused_field = (self.focused_field + 7) % 8
+                if self.focused_field == 3 {
+                    self.input_amount.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.ESCAPE {
+                self.desk.remove_window(self.win)
+                return true
+            }
+
+            if self.focused_field == 0 {
+                if self.input_date.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 1 {
+                if self.combo_payee.handle_event(ev) {
+                    if self.combo_payee.is_activated {
+                        self.combo_payee.is_activated = false
+                        self._check_payee_auto_cat()
+                    }
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 2 {
+                if self.combo_cat.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 3 {
+                if self.input_amount.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 4 {
+                if ev.key == term.Key.LEFT or ev.key == term.Key.RIGHT or ev.ch == ' ' {
+                    self.is_reconciled = not self.is_reconciled
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 5 {
+                if self.input_desc.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 6 {
+                if ev.ch == ' ' {
+                    self.save_and_close()
+                    return true
+                }
+            } else if self.focused_field == 7 {
+                if ev.ch == ' ' {
+                    self.desk.remove_window(self.win)
+                    return true
+                }
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if self.input_date.is_open {
+                if self.input_date.handle_event(ev) {
+                    self.focused_field = 0
+                    self.is_dirty = true
+                    return true
+                }
+            }
+            if self.combo_payee.is_open {
+                if self.combo_payee.handle_event(ev) {
+                    self.focused_field = 1
+                    if self.combo_payee.is_activated {
+                        self.combo_payee.is_activated = false
+                        self._check_payee_auto_cat()
+                    }
+                    self.is_dirty = true
+                    return true
+                }
+            }
+            if self.combo_cat.is_open {
+                if self.combo_cat.handle_event(ev) {
+                    self.focused_field = 2
+                    self.is_dirty = true
+                    return true
+                }
+            }
+            if self.input_date.handle_event(ev) {
+                self.focused_field = 0
+                self.combo_payee.close_dropdown()
+                self.combo_cat.close_dropdown()
+                self.is_dirty = true
+                return true
+            }
+            if self.combo_payee.handle_event(ev) {
+                self.focused_field = 1
+                self.combo_cat.close_dropdown()
+                if self.combo_payee.is_activated {
+                    self.combo_payee.is_activated = false
+                    self._check_payee_auto_cat()
+                }
+                self.is_dirty = true
+                return true
+            }
+            if self.combo_cat.handle_event(ev) {
+                self.focused_field = 2
+                self.combo_payee.close_dropdown()
+                self.is_dirty = true
+                return true
+            }
+            if self.input_amount.handle_event(ev) {
+                self.focused_field = 3
+                self.combo_payee.close_dropdown()
+                self.combo_cat.close_dropdown()
+                self.is_dirty = true
+                return true
+            }
+            var val_x : int32 = self.last_render_area.x + 22
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                if ev.mouse_y == (self.last_render_area.y + 9) and ev.mouse_x >= val_x and ev.mouse_x <= (val_x + 18) {
+                    self.is_reconciled = not self.is_reconciled
+                    self.focused_field = 4
+                    self.combo_payee.close_dropdown()
+                    self.combo_cat.close_dropdown()
+                    self.is_dirty = true
+                    return true
+                }
+            }
+            if self.input_desc.handle_event(ev) {
+                self.focused_field = 5
+                self.combo_payee.close_dropdown()
+                self.combo_cat.close_dropdown()
+                self.is_dirty = true
+                return true
+            }
+            var btn_y : int32 = self.last_render_area.y + 13
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                if ev.mouse_y == btn_y {
+                    if ev.mouse_x >= (self.last_render_area.x + 14) and ev.mouse_x <= (self.last_render_area.x + 30) {
+                        self.save_and_close()
+                        return true
+                    }
+                    if ev.mouse_x >= (self.last_render_area.x + 34) and ev.mouse_x <= (self.last_render_area.x + 50) {
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+class TransactionDialogWindow {
+    var win : tui.Window
+    var view : TransactionDialogView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n, is_new : bool, editing_tx : Transaction) -> TransactionDialogWindow {
+        var title : string = i18n.t("dialog.tx.new.title")
+        if not is_new {
+            title = i18n.t("dialog.tx.edit.title")
+        }
+        var dlg : TransactionDialogWindow = TransactionDialogWindow()
+        dlg.win = tui.Window(title, tui.Rect(8, 2, 66, 19))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = TransactionDialogView(desk, dlg.win, wallet, i18n, is_new, editing_tx)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 9. Scheduled transaction deletion confirmation dialog
+// ===========================================================================
+
+class ConfirmDeleteScheduledView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var wallet : WalletDocument
+    var i18n : I18n
+    var sch_id : string
+    var sch_label : string
+    var focused_button : int32
+    var last_render_area : tui.Rect
+
+    fn init(desk : tui.Desktop, win : tui.Window, wallet : WalletDocument, i18n : I18n, sch_id : string, sch_label : string) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.wallet = wallet
+        self.i18n = i18n
+        self.sch_id = sch_id
+        self.sch_label = sch_label
+        self.focused_button = 0
+        self.last_render_area = tui.Rect(0, 0, 0, 0)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+        self.last_render_area = area
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var warn_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+        var name_style : tui.Style = tui.Style(tui.Color.indexed(18), bg_col).bold()
+        var hint_style : tui.Style = tui.Style(tui.Color.indexed(240), bg_col)
+
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 3
+        var max_w : int32 = area.width - 6
+
+        // Message
+        buf.set_string(start_x, area.y + 1, self.i18n.t("dialog.confirm_delete.sch"), warn_style, max_w)
+        buf.set_string(start_x, area.y + 3, "\"" + self.sch_label + "\"", name_style, max_w)
+
+        // Buttons
+        var btn_y : int32 = area.y + 5
+        var b_del_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        var b_can_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+
+        if self.focused_button == 0 {
+            b_del_style = tui.Style(tui.Color.white(), tui.Color.red()).bold()
+        } else {
+            b_can_style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        }
+
+        buf.set_string(area.x + 10, btn_y, "[ " + self.i18n.t("btn.delete") + " ]", b_del_style)
+        buf.set_string(area.x + 34, btn_y, "[ " + self.i18n.t("btn.cancel") + " ]", b_can_style)
+
+        // Hints
+        buf.set_string(start_x, area.y + area.height - 2, self.i18n.t("form.hints"), hint_style, max_w)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.TAB or ev.key == term.Key.BACKTAB or ev.key == term.Key.LEFT or ev.key == term.Key.RIGHT {
+                self.focused_button = 1 - self.focused_button
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.ENTER or ev.ch == ' ' {
+                if self.focused_button == 0 {
+                    self.wallet.delete_scheduled_transaction(self.sch_id)
+                    DesktopActions.scheduled_changed = true
+                }
+                self.desk.remove_window(self.win)
+                return true
+            } else if ev.key == term.Key.ESCAPE {
+                self.desk.remove_window(self.win)
+                return true
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                var btn_y : int32 = self.last_render_area.y + 5
+                if ev.mouse_y == btn_y {
+                    if ev.mouse_x >= (self.last_render_area.x + 8) and ev.mouse_x <= (self.last_render_area.x + 28) {
+                        self.wallet.delete_scheduled_transaction(self.sch_id)
+                        DesktopActions.scheduled_changed = true
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                    if ev.mouse_x >= (self.last_render_area.x + 32) and ev.mouse_x <= (self.last_render_area.x + 50) {
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+class ConfirmDeleteScheduledDialogWindow {
+    var win : tui.Window
+    var view : ConfirmDeleteScheduledView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n, sch_id : string, sch_label : string) -> ConfirmDeleteScheduledDialogWindow {
+        var dlg : ConfirmDeleteScheduledDialogWindow = ConfirmDeleteScheduledDialogWindow()
+        dlg.win = tui.Window(i18n.t("dialog.confirm_delete.title"), tui.Rect(11, 6, 62, 10))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = ConfirmDeleteScheduledView(desk, dlg.win, wallet, i18n, sch_id, sch_label)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 10. Scheduled transaction form
+// ===========================================================================
+
+class ScheduledDialogView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var wallet : WalletDocument
+    var i18n : I18n
+    var is_new : bool
+    var editing_sch : ScheduledTransaction
+
+    var input_payee : tui.TextInput
+    var combo_account : tui.ComboBox
+    var combo_category : tui.ComboBox
+    var input_amount : tui.TextInput
+    var input_next_date : tui.DatePicker
+    var combo_frequency : tui.ComboBox
+    var input_interval : tui.TextInput
+    var input_day : tui.TextInput
+    var input_desc : tui.TextInput
+    var focused_field : int32
+    var last_render_area : tui.Rect
+
+    fn init(desk : tui.Desktop, win : tui.Window, wallet : WalletDocument, i18n : I18n, is_new : bool, editing_sch : ScheduledTransaction) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.wallet = wallet
+        self.i18n = i18n
+        self.is_new = is_new
+        self.editing_sch = editing_sch
+        self.last_render_area = tui.Rect(0, 0, 0, 0)
+
+        // Drop-down lists
+        var acc_names : array<string, 0> = []
+        var initial_acc_name : string = ""
+        var ai : int32 = 0
+        while ai < wallet.accounts.len() {
+            var a_name : string = wallet.accounts[ai].name
+            acc_names.append(a_name)
+            if wallet.accounts[ai].id == editing_sch.account_id {
+                initial_acc_name = a_name
+            }
+            ai = ai + 1
+        }
+        self.combo_account = tui.ComboBox(acc_names, "Account...")
+        if initial_acc_name.len() > 0 {
+            self.combo_account.set_text(initial_acc_name)
+        } else if acc_names.len() > 0 {
+            self.combo_account.set_text(acc_names[0])
+        }
+
+        var cat_names : array<string, 0> = []
+        var initial_cat_name : string = ""
+        var ci : int32 = 0
+        while ci < wallet.categories.len() {
+            var c_name : string = wallet.categories[ci].name
+            cat_names.append(c_name)
+            if wallet.categories[ci].id == editing_sch.category_id {
+                initial_cat_name = c_name
+            }
+            ci = ci + 1
+        }
+        self.combo_category = tui.ComboBox(cat_names, "Category...")
+        if initial_cat_name.len() > 0 {
+            self.combo_category.set_text(initial_cat_name)
+        }
+
+        var freq_options : array<string, 0> = ["Monthly", "Quarterly", "Annual", "Custom"]
+        self.combo_frequency = tui.ComboBox(freq_options, "Frequency...")
+        var init_freq : string = freq_options[0]
+        if editing_sch.recurrence_type == "QUARTERLY" {
+            init_freq = freq_options[1]
+        } else if editing_sch.recurrence_type == "ANNUAL" {
+            init_freq = freq_options[2]
+        }
+        self.combo_frequency.set_text(init_freq)
+
+        self.input_payee = tui.TextInput()
+        self.input_amount = tui.TextInput()
+        self.input_next_date = tui.DatePicker()
+        self.input_next_date.set_locale(i18n.get_language())
+        self.input_interval = tui.TextInput()
+        self.input_day = tui.TextInput()
+        self.input_desc = tui.TextInput()
+
+        if is_new {
+            self.input_payee.set_text("")
+            self.input_amount.set_text("0.00")
+            self.input_amount.select_all()
+            self.input_next_date.set_text("2026-11-01")
+            self.input_interval.set_text("1")
+            self.input_interval.select_all()
+            self.input_day.set_text("1")
+            self.input_day.select_all()
+            self.input_desc.set_text("")
+            self.focused_field = 0
+        } else {
+            self.input_payee.set_text(editing_sch.payee)
+            var disp_amt : float64 = editing_sch.amount
+            if editing_sch.kind == "EXPENSE" and disp_amt < 0.0 {
+                disp_amt = -disp_amt
+            } else if disp_amt < 0.0 and editing_sch.kind != "INCOME" {
+                disp_amt = -disp_amt
+            }
+            self.input_amount.set_text("{disp_amt:0.2f}")
+            self.input_amount.select_all()
+            self.input_next_date.set_text(editing_sch.next_due_date)
+            self.input_interval.set_text("{editing_sch.recurrence_interval}")
+            self.input_interval.select_all()
+            self.input_day.set_text("{editing_sch.day_of_month}")
+            self.input_day.select_all()
+            self.input_desc.set_text(editing_sch.description)
+            self.focused_field = 0
+        }
+    }
+
+    fn save_and_close() var {
+        var payee_val : string = self.input_payee.get_text().trim()
+        if payee_val.len() == 0 {
+            self.focused_field = 0
+            self.is_dirty = true
+            return
+        }
+
+        var acc_name_val : string = self.combo_account.get_text().trim()
+        var acc_id : string = ""
+        var ai : int32 = 0
+        while ai < self.wallet.accounts.len() {
+            if self.wallet.accounts[ai].name == acc_name_val {
+                acc_id = self.wallet.accounts[ai].id
+                break
+            }
+            ai = ai + 1
+        }
+        if acc_id.len() == 0 and self.wallet.accounts.len() > 0 {
+            acc_id = self.wallet.accounts[0].id
+        }
+
+        var cat_name_val : string = self.combo_category.get_text().trim()
+        var cat_id : string = ""
+        var ci : int32 = 0
+        while ci < self.wallet.categories.len() {
+            if self.wallet.categories[ci].name == cat_name_val {
+                cat_id = self.wallet.categories[ci].id
+                break
+            }
+            ci = ci + 1
+        }
+        if cat_id.len() == 0 and cat_name_val.len() > 0 {
+            var cj : int32 = 0
+            while cj < self.wallet.categories.len() {
+                var c_name : string = self.wallet.categories[cj].name
+                if c_name.len() == cat_name_val.len() {
+                    var match_ok : bool = true
+                    var k : int32 = 0
+                    while k < c_name.len() {
+                        if c_name[k].to_lower() != cat_name_val[k].to_lower() {
+                            match_ok = false
+                            break
+                        }
+                        k = k + 1
+                    }
+                    if match_ok {
+                        cat_id = self.wallet.categories[cj].id
+                        break
+                    }
+                }
+                cj = cj + 1
+            }
+        }
+        if cat_id.len() == 0 and not self.is_new {
+            cat_id = self.editing_sch.category_id
+        }
+
+        var amt_str : string = self.input_amount.get_text().trim()
+        var is_explicit_plus : bool = false
+        if amt_str.starts_with("+") {
+            is_explicit_plus = true
+            amt_str = amt_str[1:amt_str.len()].trim()
+        }
+        amt_str = amt_str.replace(",", ".")
+        var amt_val : float64 = 0.0
+        try {
+            amt_val = amt_str.parse_float64()
+        } catch {
+            amt_val = 0.0
+        }
+
+        var date_val : string = self.input_next_date.get_text().trim()
+        if date_val.len() == 0 {
+            date_val = "2026-11-01"
+        }
+
+        var freq_str : string = self.combo_frequency.get_text().trim()
+        var rec_type : string = "MONTHLY"
+        if freq_str.starts_with("Trim") or freq_str.starts_with("trim") or freq_str.starts_with("Quar") or freq_str.starts_with("quar") {
+            rec_type = "QUARTERLY"
+        } else if freq_str.starts_with("Annu") or freq_str.starts_with("annu") or freq_str.starts_with("Year") or freq_str.starts_with("year") {
+            rec_type = "ANNUAL"
+        }
+
+        var interval_str : string = self.input_interval.get_text().trim()
+        var interval_val : int32 = 1
+        try {
+            interval_val = interval_str.parse_int32()
+            if interval_val <= 0 { interval_val = 1 }
+        } catch {
+            interval_val = 1
+        }
+
+        var day_str : string = self.input_day.get_text().trim()
+        var day_val : int32 = 1
+        try {
+            day_val = day_str.parse_int32()
+            if day_val <= 0 { day_val = 1 }
+            if day_val > 31 { day_val = 31 }
+        } catch {
+            day_val = 1
+        }
+
+        var desc_val : string = self.input_desc.get_text().trim()
+
+        var kind_str : string = "EXPENSE"
+        if cat_id.len() > 0 {
+            var cat : Category = self.wallet.get_category_by_id(cat_id)
+            if cat.id.len() > 0 {
+                kind_str = cat.kind
+            }
+        } else if not self.is_new and self.editing_sch.kind.len() > 0 {
+            kind_str = self.editing_sch.kind
+        }
+
+        var abs_val : float64 = amt_val
+        if abs_val < 0.0 { abs_val = -abs_val }
+
+        if is_explicit_plus {
+            kind_str = "INCOME"
+            amt_val = abs_val
+        } else if kind_str == "EXPENSE" {
+            amt_val = -abs_val
+        } else if kind_str == "INCOME" {
+            amt_val = abs_val
+        } else if kind_str == "TRANSFER" {
+            amt_val = -abs_val
+        }
+
+        if self.is_new {
+            var new_id : string = "sch_" + "{self.wallet.scheduled_transactions.len() + 1}"
+            var new_sch : ScheduledTransaction = ScheduledTransaction(
+                new_id,
+                acc_id,
+                payee_val,
+                desc_val,
+                cat_id,
+                amt_val,
+                kind_str,
+                date_val,
+                rec_type,
+                interval_val,
+                day_val,
+                date_val,
+                "",
+                false
+            )
+            self.wallet.add_scheduled_transaction(new_sch)
+        } else {
+            var upd_sch : ScheduledTransaction = ScheduledTransaction(
+                self.editing_sch.id,
+                acc_id,
+                payee_val,
+                desc_val,
+                cat_id,
+                amt_val,
+                kind_str,
+                self.editing_sch.start_date,
+                rec_type,
+                interval_val,
+                day_val,
+                date_val,
+                self.editing_sch.end_date,
+                self.editing_sch.auto_post
+            )
+            self.wallet.update_scheduled_transaction(upd_sch)
+        }
+
+        DesktopActions.scheduled_changed = true
+        self.desk.remove_window(self.win)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+        self.last_render_area = area
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var label_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 3
+        var val_x : int32 = area.x + 24
+        var max_val_w : int32 = area.width - 28
+        if max_val_w < 15 { max_val_w = 15 }
+
+        // 0. Payee
+        buf.set_string(start_x, area.y + 1, self.i18n.t("form.tx.payee"), label_style)
+        self.input_payee.is_focused = (self.focused_field == 0)
+        var r_payee : tui.Rect = tui.Rect(val_x, area.y + 1, max_val_w, 1)
+        self.input_payee.render(r_payee, buf)
+
+        // 1. Account label
+        buf.set_string(start_x, area.y + 3, self.i18n.t("form.sch.account"), label_style)
+
+        // 2. Category label
+        buf.set_string(start_x, area.y + 5, self.i18n.t("form.tx.category"), label_style)
+
+        // 3. Amount
+        buf.set_string(start_x, area.y + 7, self.i18n.t("form.tx.amount"), label_style)
+        self.input_amount.is_focused = (self.focused_field == 3)
+        var r_amt : tui.Rect = tui.Rect(val_x, area.y + 7, 16, 1)
+        self.input_amount.render(r_amt, buf)
+
+        // 4. Next due date
+        buf.set_string(start_x, area.y + 9, self.i18n.t("form.sch.next_date"), label_style)
+        self.input_next_date.is_focused = (self.focused_field == 4)
+        var r_date : tui.Rect = tui.Rect(val_x, area.y + 9, 16, 1)
+        self.input_next_date.render(r_date, buf)
+
+        // 5. Frequency label
+        buf.set_string(start_x, area.y + 11, self.i18n.t("form.sch.frequency"), label_style)
+
+        // 6 & 7. Interval and day of the month
+        buf.set_string(start_x, area.y + 13, self.i18n.t("form.sch.interval"), label_style)
+        self.input_interval.is_focused = (self.focused_field == 6)
+        var r_int : tui.Rect = tui.Rect(val_x, area.y + 13, 6, 1)
+        self.input_interval.render(r_int, buf)
+
+        var day_lbl_x : int32 = val_x + 9
+        buf.set_string(day_lbl_x, area.y + 13, self.i18n.t("form.sch.day_of_month"), label_style)
+        self.input_day.is_focused = (self.focused_field == 7)
+        var r_day : tui.Rect = tui.Rect(day_lbl_x + 16, area.y + 13, 6, 1)
+        self.input_day.render(r_day, buf)
+
+        // 8. Description
+        buf.set_string(start_x, area.y + 15, self.i18n.t("form.description"), label_style)
+        self.input_desc.is_focused = (self.focused_field == 8)
+        var r_desc : tui.Rect = tui.Rect(val_x, area.y + 15, max_val_w, 1)
+        self.input_desc.render(r_desc, buf)
+
+        // 9 & 10. Buttons
+        var btn_y : int32 = area.y + 18
+        var val_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(28))
+        if self.focused_field == 9 {
+            val_style = tui.Style(tui.Color.black(), tui.Color.cyan()).bold()
+        }
+        buf.set_string(area.x + 14, btn_y, "  [ Confirm ]  ", val_style)
+
+        var cancel_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        if self.focused_field == 10 {
+            cancel_style = tui.Style(tui.Color.black(), tui.Color.cyan()).bold()
+        }
+        buf.set_string(area.x + 36, btn_y, "  [ Cancel ]   ", cancel_style)
+
+        // ComboBoxes are drawn after the inputs so that their pop-ups lie on top
+        self.combo_account.is_focused = (self.focused_field == 1)
+        var r_acc : tui.Rect = tui.Rect(val_x, area.y + 3, max_val_w, 1)
+
+        self.combo_category.is_focused = (self.focused_field == 2)
+        var r_cat : tui.Rect = tui.Rect(val_x, area.y + 5, max_val_w, 1)
+
+        self.combo_frequency.is_focused = (self.focused_field == 5)
+        var r_freq : tui.Rect = tui.Rect(val_x, area.y + 11, max_val_w, 1)
+
+        // Inactive ones first, the focused or open one last
+        if self.focused_field == 1 {
+            self.combo_frequency.render(r_freq, buf)
+            self.combo_category.render(r_cat, buf)
+            self.combo_account.render(r_acc, buf)
+        } else if self.focused_field == 2 {
+            self.combo_frequency.render(r_freq, buf)
+            self.combo_account.render(r_acc, buf)
+            self.combo_category.render(r_cat, buf)
+        } else if self.focused_field == 5 {
+            self.combo_account.render(r_acc, buf)
+            self.combo_category.render(r_cat, buf)
+            self.combo_frequency.render(r_freq, buf)
+        } else {
+            self.combo_frequency.render(r_freq, buf)
+            self.combo_category.render(r_cat, buf)
+            self.combo_account.render(r_acc, buf)
+        }
+
+        // The DatePicker is drawn last when its calendar is open
+        if self.input_next_date.is_open {
+            var r_date_overlay : tui.Rect = tui.Rect(val_x, area.y + 9, 16, 1)
+            self.input_next_date.render(r_date_overlay, buf)
+        }
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            // An open calendar takes every key
+            if self.input_next_date.is_open {
+                if self.input_next_date.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            }
+
+            // An open drop-down list takes the navigation keys
+            if self.focused_field == 1 and self.combo_account.is_open {
+                if ev.key == term.Key.TAB {
+                    self.combo_account.close_dropdown()
+                    self.focused_field = 2
+                    self.is_dirty = true
+                    return true
+                }
+                if self.combo_account.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 2 and self.combo_category.is_open {
+                if ev.key == term.Key.TAB {
+                    self.combo_category.close_dropdown()
+                    self.focused_field = 3
+                    self.input_amount.select_all()
+                    self.is_dirty = true
+                    return true
+                }
+                if self.combo_category.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 5 and self.combo_frequency.is_open {
+                if ev.key == term.Key.TAB {
+                    self.combo_frequency.close_dropdown()
+                    self.focused_field = 6
+                    self.input_interval.select_all()
+                    self.is_dirty = true
+                    return true
+                }
+                if self.combo_frequency.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            }
+
+            // ENTER confirms and closes the form (except on Cancel)
+            if ev.key == term.Key.ENTER {
+                if self.focused_field == 10 {
+                    self.desk.remove_window(self.win)
+                    return true
+                }
+                self.save_and_close()
+                return true
+            }
+
+            if ev.key == term.Key.TAB {
+                self.input_next_date.close_calendar()
+                self.focused_field = (self.focused_field + 1) % 11
+                if self.focused_field == 3 {
+                    self.input_amount.select_all()
+                } else if self.focused_field == 6 {
+                    self.input_interval.select_all()
+                } else if self.focused_field == 7 {
+                    self.input_day.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.BACKTAB {
+                self.input_next_date.close_calendar()
+                self.focused_field = (self.focused_field + 10) % 11
+                if self.focused_field == 3 {
+                    self.input_amount.select_all()
+                } else if self.focused_field == 6 {
+                    self.input_interval.select_all()
+                } else if self.focused_field == 7 {
+                    self.input_day.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.DOWN {
+                if self.focused_field == 4 {
+                    if self.input_next_date.handle_event(ev) {
+                        self.is_dirty = true
+                        return true
+                    }
+                } else if self.focused_field == 1 {
+                    self.combo_account.open_dropdown()
+                    self.is_dirty = true
+                    return true
+                } else if self.focused_field == 2 {
+                    self.combo_category.open_dropdown()
+                    self.is_dirty = true
+                    return true
+                } else if self.focused_field == 5 {
+                    self.combo_frequency.open_dropdown()
+                    self.is_dirty = true
+                    return true
+                }
+                self.focused_field = (self.focused_field + 1) % 11
+                if self.focused_field == 3 {
+                    self.input_amount.select_all()
+                } else if self.focused_field == 6 {
+                    self.input_interval.select_all()
+                } else if self.focused_field == 7 {
+                    self.input_day.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.UP {
+                if self.focused_field == 4 {
+                    if self.input_next_date.handle_event(ev) {
+                        self.is_dirty = true
+                        return true
+                    }
+                }
+                self.focused_field = (self.focused_field + 10) % 11
+                if self.focused_field == 3 {
+                    self.input_amount.select_all()
+                } else if self.focused_field == 6 {
+                    self.input_interval.select_all()
+                } else if self.focused_field == 7 {
+                    self.input_day.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.ESCAPE {
+                self.desk.remove_window(self.win)
+                return true
+            }
+
+            if self.focused_field == 0 {
+                if self.input_payee.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 1 {
+                if self.combo_account.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 2 {
+                if self.combo_category.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 3 {
+                if self.input_amount.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 4 {
+                if self.input_next_date.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 5 {
+                if self.combo_frequency.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 6 {
+                if self.input_interval.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 7 {
+                if self.input_day.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 8 {
+                if self.input_desc.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 9 {
+                if ev.ch == ' ' {
+                    self.save_and_close()
+                    return true
+                }
+            } else if self.focused_field == 10 {
+                if ev.ch == ' ' {
+                    self.desk.remove_window(self.win)
+                    return true
+                }
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if self.input_next_date.is_open {
+                if self.input_next_date.handle_event(ev) {
+                    self.focused_field = 4
+                    self.is_dirty = true
+                    return true
+                }
+            }
+            if self.combo_account.handle_event(ev) {
+                self.focused_field = 1
+                self.is_dirty = true
+                return true
+            }
+            if self.combo_category.handle_event(ev) {
+                self.focused_field = 2
+                self.is_dirty = true
+                return true
+            }
+            if self.combo_frequency.handle_event(ev) {
+                self.focused_field = 5
+                self.is_dirty = true
+                return true
+            }
+            if self.input_next_date.handle_event(ev) {
+                self.focused_field = 4
+                self.is_dirty = true
+                return true
+            }
+            if self.input_payee.handle_event(ev) {
+                self.focused_field = 0
+                self.is_dirty = true
+                return true
+            }
+            if self.input_amount.handle_event(ev) {
+                self.focused_field = 3
+                self.is_dirty = true
+                return true
+            }
+            if self.input_interval.handle_event(ev) {
+                self.focused_field = 6
+                self.is_dirty = true
+                return true
+            }
+            if self.input_day.handle_event(ev) {
+                self.focused_field = 7
+                self.is_dirty = true
+                return true
+            }
+            if self.input_desc.handle_event(ev) {
+                self.focused_field = 8
+                self.is_dirty = true
+                return true
+            }
+            var btn_y : int32 = self.last_render_area.y + 18
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                if ev.mouse_y == btn_y {
+                    if ev.mouse_x >= (self.last_render_area.x + 14) and ev.mouse_x <= (self.last_render_area.x + 32) {
+                        self.save_and_close()
+                        return true
+                    }
+                    if ev.mouse_x >= (self.last_render_area.x + 36) and ev.mouse_x <= (self.last_render_area.x + 54) {
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+class ScheduledDialogWindow {
+    var win : tui.Window
+    var view : ScheduledDialogView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n, is_new : bool, editing_sch : ScheduledTransaction) -> ScheduledDialogWindow {
+        var title : string = i18n.t("dialog.sch.new.title")
+        if not is_new {
+            title = i18n.t("dialog.sch.edit.title")
+        }
+        var dlg : ScheduledDialogWindow = ScheduledDialogWindow()
+        dlg.win = tui.Window(title, tui.Rect(6, 1, 68, 22))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = ScheduledDialogView(desk, dlg.win, wallet, i18n, is_new, editing_sch)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 11. Budget deletion confirmation dialog
+// ===========================================================================
+
+class ConfirmDeleteBudgetView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var wallet : WalletDocument
+    var i18n : I18n
+    var bgt_id : string
+    var bgt_label : string
+    var focused_button : int32
+    var last_render_area : tui.Rect
+
+    fn init(desk : tui.Desktop, win : tui.Window, wallet : WalletDocument, i18n : I18n, bgt_id : string, bgt_label : string) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.wallet = wallet
+        self.i18n = i18n
+        self.bgt_id = bgt_id
+        self.bgt_label = bgt_label
+        self.focused_button = 0
+        self.last_render_area = tui.Rect(0, 0, 0, 0)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+        self.last_render_area = area
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var warn_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+        var name_style : tui.Style = tui.Style(tui.Color.indexed(18), bg_col).bold()
+        var hint_style : tui.Style = tui.Style(tui.Color.indexed(240), bg_col)
+
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 3
+        var max_w : int32 = area.width - 6
+
+        // Message
+        buf.set_string(start_x, area.y + 1, self.i18n.t("dialog.confirm_delete.bgt"), warn_style, max_w)
+        buf.set_string(start_x, area.y + 3, "\"" + self.bgt_label + "\"", name_style, max_w)
+
+        // Buttons
+        var btn_y : int32 = area.y + 5
+        var b_del_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        var b_can_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+
+        if self.focused_button == 0 {
+            b_del_style = tui.Style(tui.Color.white(), tui.Color.red()).bold()
+        } else {
+            b_can_style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        }
+
+        buf.set_string(area.x + 10, btn_y, "[ " + self.i18n.t("btn.delete") + " ]", b_del_style)
+        buf.set_string(area.x + 34, btn_y, "[ " + self.i18n.t("btn.cancel") + " ]", b_can_style)
+
+        // Hints
+        buf.set_string(start_x, area.y + area.height - 2, self.i18n.t("form.hints"), hint_style, max_w)
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.TAB or ev.key == term.Key.BACKTAB or ev.key == term.Key.LEFT or ev.key == term.Key.RIGHT {
+                self.focused_button = 1 - self.focused_button
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.ENTER or ev.ch == ' ' {
+                if self.focused_button == 0 {
+                    self.wallet.delete_budget(self.bgt_id)
+                    DesktopActions.budgets_changed = true
+                }
+                self.desk.remove_window(self.win)
+                return true
+            } else if ev.key == term.Key.ESCAPE {
+                self.desk.remove_window(self.win)
+                return true
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                var btn_y : int32 = self.last_render_area.y + 5
+                if ev.mouse_y == btn_y {
+                    if ev.mouse_x >= (self.last_render_area.x + 8) and ev.mouse_x <= (self.last_render_area.x + 28) {
+                        self.wallet.delete_budget(self.bgt_id)
+                        DesktopActions.budgets_changed = true
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                    if ev.mouse_x >= (self.last_render_area.x + 32) and ev.mouse_x <= (self.last_render_area.x + 50) {
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+class ConfirmDeleteBudgetDialogWindow {
+    var win : tui.Window
+    var view : ConfirmDeleteBudgetView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n, bgt_id : string, bgt_label : string) -> ConfirmDeleteBudgetDialogWindow {
+        var dlg : ConfirmDeleteBudgetDialogWindow = ConfirmDeleteBudgetDialogWindow()
+        dlg.win = tui.Window(i18n.t("dialog.confirm_delete.title"), tui.Rect(11, 6, 62, 10))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = ConfirmDeleteBudgetView(desk, dlg.win, wallet, i18n, bgt_id, bgt_label)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+
+// ===========================================================================
+// 12. Budget create / edit form
+// ===========================================================================
+
+class BudgetDialogView extends tui.Widget {
+    var desk : tui.Desktop
+    var win : tui.Window
+    var wallet : WalletDocument
+    var i18n : I18n
+    var is_new : bool
+    var editing_bgt : Budget
+
+    var combo_category : tui.ComboBox
+    var combo_period : tui.ComboBox
+    var input_amount : tui.TextInput
+    var input_threshold : tui.TextInput
+    var focused_field : int32
+    var last_render_area : tui.Rect
+
+    fn init(desk : tui.Desktop, win : tui.Window, wallet : WalletDocument, i18n : I18n, is_new : bool, editing_bgt : Budget) var {
+        super.init(true)
+        self.desk = desk
+        self.win = win
+        self.wallet = wallet
+        self.i18n = i18n
+        self.is_new = is_new
+        self.editing_bgt = editing_bgt
+        self.last_render_area = tui.Rect(0, 0, 0, 0)
+
+        var cat_names : array<string, 0> = []
+        var initial_cat_name : string = ""
+        var ci : int32 = 0
+        while ci < wallet.categories.len() {
+            var c_name : string = wallet.categories[ci].name
+            cat_names.append(c_name)
+            if wallet.categories[ci].id == editing_bgt.category_id {
+                initial_cat_name = c_name
+            }
+            ci = ci + 1
+        }
+        self.combo_category = tui.ComboBox(cat_names, "Category...")
+        if initial_cat_name.len() > 0 {
+            self.combo_category.set_text(initial_cat_name)
+        } else if cat_names.len() > 0 {
+            self.combo_category.set_text(cat_names[0])
+        }
+
+        var period_options : array<string, 0> = ["Monthly (MONTHLY)", "Yearly (YEARLY)"]
+        self.combo_period = tui.ComboBox(period_options, "Period...")
+        if editing_bgt.period == "YEARLY" {
+            self.combo_period.set_text("Yearly (YEARLY)")
+        } else {
+            self.combo_period.set_text("Monthly (MONTHLY)")
+        }
+
+        self.input_amount = tui.TextInput()
+        self.input_threshold = tui.TextInput()
+
+        if is_new {
+            self.input_amount.set_text("200.00")
+            self.input_amount.select_all()
+            self.input_threshold.set_text("80")
+            self.input_threshold.select_all()
+            self.focused_field = 0
+        } else {
+            self.input_amount.set_text("{editing_bgt.amount_limit:0.2f}")
+            self.input_amount.select_all()
+            self.input_threshold.set_text("{editing_bgt.alert_threshold_percent}")
+            self.input_threshold.select_all()
+            self.focused_field = 0
+        }
+    }
+
+    fn save_and_close() var {
+        var cat_name_val : string = self.combo_category.get_text().trim()
+        var cat_id : string = ""
+        var ci : int32 = 0
+        while ci < self.wallet.categories.len() {
+            if self.wallet.categories[ci].name == cat_name_val {
+                cat_id = self.wallet.categories[ci].id
+                break
+            }
+            ci = ci + 1
+        }
+        if cat_id.len() == 0 and self.wallet.categories.len() > 0 {
+            cat_id = self.wallet.categories[0].id
+        }
+
+        var period_str : string = "MONTHLY"
+        var p_txt : string = self.combo_period.get_text()
+        if p_txt.starts_with("Yearly") or p_txt.starts_with("YEARLY") or p_txt.starts_with("yearly") {
+            period_str = "YEARLY"
+        }
+
+        var amt_str : string = self.input_amount.get_text().trim()
+        var amt_val : float64 = 0.0
+        try {
+            amt_val = amt_str.parse_float64()
+            if amt_val < 0.0 { amt_val = 0.0 }
+        } catch {
+            amt_val = 0.0
+        }
+
+        var thresh_str : string = self.input_threshold.get_text().trim()
+        var thresh_val : int32 = 80
+        try {
+            thresh_val = thresh_str.parse_int32()
+            if thresh_val <= 0 { thresh_val = 80 }
+        } catch {
+            thresh_val = 80
+        }
+
+        if self.is_new {
+            var new_id : string = "bgt_" + "{self.wallet.budgets.len() + 1}"
+            self.wallet.add_budget(Budget(new_id, cat_id, period_str, amt_val, thresh_val))
+        } else {
+            self.editing_bgt.category_id = cat_id
+            self.editing_bgt.period = period_str
+            self.editing_bgt.amount_limit = amt_val
+            self.editing_bgt.alert_threshold_percent = thresh_val
+            self.wallet.update_budget(self.editing_bgt)
+        }
+
+        DesktopActions.budgets_changed = true
+        self.desk.remove_window(self.win)
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+        self.last_render_area = area
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var label_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var hint_style : tui.Style = tui.Style(tui.Color.indexed(240), bg_col)
+        var active_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        var normal_field : tui.Style = tui.Style(tui.Color.black(), tui.Color.white())
+
+        buf.fill(area, ' ', default_style)
+
+        var label_x : int32 = area.x + 3
+        var input_x : int32 = area.x + 24
+        var input_w : int32 = area.width - 27
+        if input_w < 10 { input_w = 10 }
+
+        // 1. Category
+        buf.set_string(label_x, area.y + 1, self.i18n.t("form.budget.category"), label_style)
+        var r_cat : tui.Rect = tui.Rect(input_x, area.y + 1, input_w, 1)
+
+        // 2. Period
+        buf.set_string(label_x, area.y + 4, self.i18n.t("form.budget.period"), label_style)
+        var r_per : tui.Rect = tui.Rect(input_x, area.y + 4, input_w, 1)
+
+        // 3. Limit amount
+        buf.set_string(label_x, area.y + 7, self.i18n.t("form.budget.amount"), label_style)
+        var r_amt : tui.Rect = tui.Rect(input_x, area.y + 7, input_w, 1)
+        self.input_amount.is_focused = (self.focused_field == 2)
+        self.input_amount.render(r_amt, buf)
+
+        // 4. Alert threshold (%)
+        buf.set_string(label_x, area.y + 10, self.i18n.t("form.budget.threshold"), label_style)
+        var r_thr : tui.Rect = tui.Rect(input_x, area.y + 10, input_w, 1)
+        self.input_threshold.is_focused = (self.focused_field == 3)
+        self.input_threshold.render(r_thr, buf)
+
+        // Buttons
+        var btn_y : int32 = area.y + 13
+        var b_save_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+        var b_cancel_style : tui.Style = tui.Style(tui.Color.white(), tui.Color.indexed(240))
+
+        if self.focused_field == 4 {
+            b_save_style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        } else if self.focused_field == 5 {
+            b_cancel_style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        }
+
+        buf.set_string(area.x + 12, btn_y, "[ " + self.i18n.t("btn.save") + " ]", b_save_style)
+        buf.set_string(area.x + 36, btn_y, "[ " + self.i18n.t("btn.cancel") + " ]", b_cancel_style)
+
+        // Hints
+        buf.set_string(label_x, area.y + area.height - 2, self.i18n.t("form.hints"), hint_style)
+
+        // Render Combos: bottom combo first, top combo second
+        self.combo_period.is_focused = (self.focused_field == 1)
+        self.combo_category.is_focused = (self.focused_field == 0)
+
+        if self.combo_period.is_open {
+            self.combo_category.render(r_cat, buf)
+            self.combo_period.render(r_per, buf)
+        } else {
+            self.combo_period.render(r_per, buf)
+            self.combo_category.render(r_cat, buf)
+        }
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            // Priority if combo is open
+            if self.focused_field == 0 and self.combo_category.is_open {
+                if ev.key == term.Key.TAB {
+                    self.combo_category.close_dropdown()
+                    self.focused_field = 1
+                    self.is_dirty = true
+                    return true
+                }
+                if self.combo_category.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 1 and self.combo_period.is_open {
+                if ev.key == term.Key.TAB {
+                    self.combo_period.close_dropdown()
+                    self.focused_field = 2
+                    self.input_amount.select_all()
+                    self.is_dirty = true
+                    return true
+                }
+                if self.combo_period.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            }
+
+            // Immediately confirm & close on Enter (unless focused on Cancel)
+            if ev.key == term.Key.ENTER {
+                if self.focused_field == 5 {
+                    self.desk.remove_window(self.win)
+                    return true
+                }
+                self.save_and_close()
+                return true
+            }
+
+            if ev.key == term.Key.TAB {
+                self.focused_field = (self.focused_field + 1) % 6
+                if self.focused_field == 2 {
+                    self.input_amount.select_all()
+                } else if self.focused_field == 3 {
+                    self.input_threshold.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.BACKTAB {
+                self.focused_field = (self.focused_field + 5) % 6
+                if self.focused_field == 2 {
+                    self.input_amount.select_all()
+                } else if self.focused_field == 3 {
+                    self.input_threshold.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.DOWN {
+                if self.focused_field == 0 {
+                    self.combo_category.open_dropdown()
+                    self.is_dirty = true
+                    return true
+                } else if self.focused_field == 1 {
+                    self.combo_period.open_dropdown()
+                    self.is_dirty = true
+                    return true
+                }
+                self.focused_field = (self.focused_field + 1) % 6
+                if self.focused_field == 2 {
+                    self.input_amount.select_all()
+                } else if self.focused_field == 3 {
+                    self.input_threshold.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.UP {
+                self.focused_field = (self.focused_field + 5) % 6
+                if self.focused_field == 2 {
+                    self.input_amount.select_all()
+                } else if self.focused_field == 3 {
+                    self.input_threshold.select_all()
+                }
+                self.is_dirty = true
+                return true
+            } else if ev.key == term.Key.ESCAPE {
+                self.desk.remove_window(self.win)
+                return true
+            }
+
+            // Forward to focused widget
+            if self.focused_field == 0 {
+                if self.combo_category.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 1 {
+                if self.combo_period.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 2 {
+                if self.input_amount.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            } else if self.focused_field == 3 {
+                if self.input_threshold.handle_event(ev) {
+                    self.is_dirty = true
+                    return true
+                }
+            }
+        } else if ev.event_type == tui.EventType.MOUSE {
+            if self.combo_category.handle_event(ev) {
+                self.focused_field = 0
+                self.is_dirty = true
+                return true
+            }
+            if self.combo_period.handle_event(ev) {
+                self.focused_field = 1
+                self.is_dirty = true
+                return true
+            }
+            if self.input_amount.handle_event(ev) {
+                self.focused_field = 2
+                self.is_dirty = true
+                return true
+            }
+            if self.input_threshold.handle_event(ev) {
+                self.focused_field = 3
+                self.is_dirty = true
+                return true
+            }
+            var btn_y : int32 = self.last_render_area.y + 13
+            if ev.mouse_action == tui.MouseAction.PRESS and ev.mouse_button == tui.MouseButton.LEFT {
+                if ev.mouse_y == btn_y {
+                    if ev.mouse_x >= (self.last_render_area.x + 10) and ev.mouse_x <= (self.last_render_area.x + 28) {
+                        self.save_and_close()
+                        return true
+                    }
+                    if ev.mouse_x >= (self.last_render_area.x + 34) and ev.mouse_x <= (self.last_render_area.x + 52) {
+                        self.desk.remove_window(self.win)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+}
+
+class BudgetDialogWindow {
+    var win : tui.Window
+    var view : BudgetDialogView
+
+    fn init() var {}
+
+    static fn create(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n, is_new : bool, editing_bgt : Budget) -> BudgetDialogWindow {
+        var title : string = i18n.t("dialog.budget.new.title")
+        if not is_new {
+            title = i18n.t("dialog.budget.edit.title")
+        }
+        var dlg : BudgetDialogWindow = BudgetDialogWindow()
+        dlg.win = tui.Window(title, tui.Rect(8, 2, 64, 18))
+        dlg.win.border_style = term.BorderStyle.DOUBLE
+        dlg.view = BudgetDialogView(desk, dlg.win, wallet, i18n, is_new, editing_bgt)
+        dlg.win.set_content(cast<tui.Widget>(dlg.view))
+        return dlg
+    }
+}
+

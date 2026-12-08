@@ -1,0 +1,220 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Monitor - Data Models & JSON Serialization
+// ===========================================================================
+
+module monitor
+
+import encoding.json
+
+export class HostInfo {
+    var hostname    : string
+    var os_name     : string
+    var cpu_cores   : int32
+    var total_ram   : int64
+    var user_name   : string
+    var home_dir    : string
+    var process_id  : int64
+    var page_size   : int64
+
+    fn init(hostname : string, os_name : string, cpu_cores : int32, total_ram : int64, user_name : string, home_dir : string, process_id : int64, page_size : int64) {
+        self.hostname = hostname
+        self.os_name = os_name
+        self.cpu_cores = cpu_cores
+        self.total_ram = total_ram
+        self.user_name = user_name
+        self.home_dir = home_dir
+        self.process_id = process_id
+        self.page_size = page_size
+    }
+
+    fn to_json_val() -> encoding.json.JsonValue {
+        var obj : encoding.json.JsonValue = encoding.json.json_object()
+        obj.set("hostname", encoding.json.json_string(self.hostname))
+        obj.set("os_name", encoding.json.json_string(self.os_name))
+        obj.set("cpu_cores", encoding.json.json_int(cast<int64>(self.cpu_cores)))
+        obj.set("total_ram", encoding.json.json_int(self.total_ram))
+        obj.set("user_name", encoding.json.json_string(self.user_name))
+        obj.set("home_dir", encoding.json.json_string(self.home_dir))
+        obj.set("process_id", encoding.json.json_int(self.process_id))
+        obj.set("page_size", encoding.json.json_int(self.page_size))
+        return obj
+    }
+
+    fn to_json() -> string {
+        return encoding.json.stringify(self.to_json_val())
+    }
+}
+
+export class CpuSnapshot {
+    var cores         : int32
+    var usage_percent : float64
+
+    fn init(cores : int32, usage_percent : float64) {
+        self.cores = cores
+        self.usage_percent = usage_percent
+    }
+
+    fn to_json_val() -> encoding.json.JsonValue {
+        var obj : encoding.json.JsonValue = encoding.json.json_object()
+        obj.set("cores", encoding.json.json_int(cast<int64>(self.cores)))
+        obj.set("usage_percent", encoding.json.json_float(self.usage_percent))
+        return obj
+    }
+
+    fn to_json() -> string {
+        return encoding.json.stringify(self.to_json_val())
+    }
+}
+
+export class MemorySnapshot {
+    var total_bytes     : int64
+    var available_bytes : int64
+    var used_bytes      : int64
+    var usage_percent   : float64
+
+    fn init(total_bytes : int64, available_bytes : int64, used_bytes : int64, usage_percent : float64) {
+        self.total_bytes = total_bytes
+        self.available_bytes = available_bytes
+        self.used_bytes = used_bytes
+        self.usage_percent = usage_percent
+    }
+
+    fn to_json_val() -> encoding.json.JsonValue {
+        var obj : encoding.json.JsonValue = encoding.json.json_object()
+        obj.set("total_bytes", encoding.json.json_int(self.total_bytes))
+        obj.set("available_bytes", encoding.json.json_int(self.available_bytes))
+        obj.set("used_bytes", encoding.json.json_int(self.used_bytes))
+        obj.set("usage_percent", encoding.json.json_float(self.usage_percent))
+        return obj
+    }
+
+    fn to_json() -> string {
+        return encoding.json.stringify(self.to_json_val())
+    }
+}
+
+export class DiskSnapshot {
+    var path          : string
+    var total_bytes   : int64
+    var used_bytes    : int64
+    var free_bytes    : int64
+    var usage_percent : float64
+
+    fn init(path : string, total_bytes : int64, used_bytes : int64, free_bytes : int64, usage_percent : float64) {
+        self.path = path
+        self.total_bytes = total_bytes
+        self.used_bytes = used_bytes
+        self.free_bytes = free_bytes
+        self.usage_percent = usage_percent
+    }
+
+    fn to_json_val() -> encoding.json.JsonValue {
+        var obj : encoding.json.JsonValue = encoding.json.json_object()
+        obj.set("path", encoding.json.json_string(self.path))
+        obj.set("total_bytes", encoding.json.json_int(self.total_bytes))
+        obj.set("used_bytes", encoding.json.json_int(self.used_bytes))
+        obj.set("free_bytes", encoding.json.json_int(self.free_bytes))
+        obj.set("usage_percent", encoding.json.json_float(self.usage_percent))
+        return obj
+    }
+
+    fn to_json() -> string {
+        return encoding.json.stringify(self.to_json_val())
+    }
+}
+
+export class ProcessEntry {
+    var pid         : int64
+    var ppid        : int64
+    var user        : string
+    var cpu_percent : float64
+    var mem_percent : float64
+    var command     : string
+
+    fn init(pid : int64, ppid : int64, user : string, cpu_percent : float64, mem_percent : float64, command : string) {
+        self.pid = pid
+        self.ppid = ppid
+        self.user = user
+        self.cpu_percent = cpu_percent
+        self.mem_percent = mem_percent
+        self.command = command
+    }
+
+    fn to_json_val() -> encoding.json.JsonValue {
+        var obj : encoding.json.JsonValue = encoding.json.json_object()
+        obj.set("pid", encoding.json.json_int(self.pid))
+        obj.set("ppid", encoding.json.json_int(self.ppid))
+        obj.set("user", encoding.json.json_string(self.user))
+        obj.set("cpu_percent", encoding.json.json_float(self.cpu_percent))
+        obj.set("mem_percent", encoding.json.json_float(self.mem_percent))
+        obj.set("command", encoding.json.json_string(self.command))
+        return obj
+    }
+
+    fn to_json() -> string {
+        return encoding.json.stringify(self.to_json_val())
+    }
+}
+
+export class TelemetryFrame {
+    var timestamp_utc  : string
+    var uptime_seconds : int64
+    var cpu            : CpuSnapshot
+    var memory         : MemorySnapshot
+    var disks          : array<DiskSnapshot, 0>
+    var top_processes  : array<ProcessEntry, 0>
+    var active_alerts  : array<string, 0>
+
+    fn init(timestamp_utc : string, uptime_seconds : int64, cpu : CpuSnapshot, memory : MemorySnapshot, disks : array<DiskSnapshot, 0>, top_processes : array<ProcessEntry, 0>, active_alerts : array<string, 0>) {
+        self.timestamp_utc = timestamp_utc
+        self.uptime_seconds = uptime_seconds
+        self.cpu = cpu
+        self.memory = memory
+        self.disks = disks
+        self.top_processes = top_processes
+        self.active_alerts = active_alerts
+    }
+
+    fn to_json_val() -> encoding.json.JsonValue {
+        var obj : encoding.json.JsonValue = encoding.json.json_object()
+        obj.set("timestamp", encoding.json.json_string(self.timestamp_utc))
+        obj.set("uptime_seconds", encoding.json.json_int(self.uptime_seconds))
+        obj.set("cpu", self.cpu.to_json_val())
+        obj.set("memory", self.memory.to_json_val())
+
+        var disk_arr : encoding.json.JsonValue = encoding.json.json_array()
+        var i : int32 = 0
+        while i < self.disks.len() {
+            var d : DiskSnapshot = self.disks[i]
+            disk_arr.push(d.to_json_val())
+            i = i + 1
+        }
+        obj.set("disks", disk_arr)
+
+        var proc_arr : encoding.json.JsonValue = encoding.json.json_array()
+        var j : int32 = 0
+        while j < self.top_processes.len() {
+            var p : ProcessEntry = self.top_processes[j]
+            proc_arr.push(p.to_json_val())
+            j = j + 1
+        }
+        obj.set("top_processes", proc_arr)
+
+        var alert_arr : encoding.json.JsonValue = encoding.json.json_array()
+        var k : int32 = 0
+        while k < self.active_alerts.len() {
+            var a : string = self.active_alerts[k]
+            alert_arr.push(encoding.json.json_string(a))
+            k = k + 1
+        }
+        obj.set("active_alerts", alert_arr)
+
+        return obj
+    }
+
+    fn to_json() -> string {
+        return encoding.json.stringify(self.to_json_val())
+    }
+}

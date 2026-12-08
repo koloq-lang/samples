@@ -1,0 +1,193 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Probe - API Benchmarking Engine & Performance Metrics
+// ===========================================================================
+
+module probe
+
+import text
+import term
+import time
+import stats
+
+export class BenchmarkEngine {
+    private var engine : RequestEngine
+
+    fn init() {
+        self.engine = RequestEngine()
+    }
+
+    fn run(config : BenchmarkConfig) -> BenchmarkResult {
+        var result : BenchmarkResult = BenchmarkResult(config.url)
+        var req_cfg : RequestConfig = RequestConfig()
+        req_cfg.url = config.url
+        req_cfg.method = config.method
+        req_cfg.body = config.body
+        req_cfg.timeout_ms = config.timeout_ms
+        req_cfg.insecure_tls = config.insecure_tls
+
+        var h_keys : array<string, 0> = config.headers.keys()
+        var hi : int32 = 0
+        while hi < h_keys.len() {
+            var k : string = h_keys[hi]
+            req_cfg.headers[k] = config.headers[k]
+            hi = hi + 1
+        }
+
+        if config.warmup > 0 {
+            var wi : int32 = 0
+            while wi < config.warmup {
+                _ = self.engine.execute(req_cfg)
+                wi = wi + 1
+            }
+        }
+
+        var t0 : time.Instant = time.monotonic()
+        var i : int32 = 0
+        while i < config.requests {
+            var resp : ResponseSummary = self.engine.execute(req_cfg)
+            result.latencies.append(resp.latency_ms)
+
+            var key : string
+            if resp.status_code == 0 {
+                key = "Error"
+            } else {
+                key = resp.status_code.to_string()
+            }
+
+            if result.status_counts.contains(key) {
+                result.status_counts[key] = result.status_counts[key] + 1
+            } else {
+                result.status_counts[key] = 1
+            }
+
+            if resp.status_code >= 200 and resp.status_code < 400 {
+                result.successful_requests = result.successful_requests + 1
+            } else {
+                result.failed_requests = result.failed_requests + 1
+            }
+
+            i = i + 1
+        }
+
+        var total_dur : time.Duration = t0.elapsed()
+        result.total_requests = config.requests
+        result.total_duration_ms = cast<float64>(total_dur.as_nanos()) / 1000000.0
+
+        var total_sec : float64 = result.total_duration_ms / 1000.0
+        if total_sec > 0.0 {
+            result.rps = cast<float64>(result.total_requests) / total_sec
+        }
+
+        if result.latencies.len() > 0 {
+            result.min_ms = stats.min_of(result.latencies)
+            result.max_ms = stats.max_of(result.latencies)
+            result.mean_ms = stats.mean(result.latencies)
+            result.median_ms = stats.median(result.latencies)
+            result.p90_ms = stats.quantile(result.latencies, 0.90)
+            result.p95_ms = stats.quantile(result.latencies, 0.95)
+            result.p99_ms = stats.quantile(result.latencies, 0.99)
+            if result.latencies.len() >= 2 {
+                result.stddev_ms = stats.stddev(result.latencies)
+            } else {
+                result.stddev_ms = 0.0
+            }
+        }
+
+        return result
+    }
+}
+
+fn format_float_short(f : float64) -> string {
+    var s : string = f.to_string()
+    var dot : int32 = s.find(".")
+    if dot >= 0 and dot + 3 <= s.len() {
+        return s.substring(0, dot + 3)
+    }
+    return s
+}
+
+export fn format_benchmark_view(res : BenchmarkResult, is_light : bool) -> string {
+    var sb : text.StringBuilder = text.StringBuilder()
+
+    var title : string
+    if is_light {
+        title = term.bold(term.blue("Probe Benchmark Summary"))
+    } else {
+        title = term.bold(term.cyan("Probe Benchmark Summary"))
+    }
+
+    sb.append(title)
+    sb.append("\n")
+    sb.append(term.dim("Target URL:   "))
+    sb.append(term.bold(res.url))
+    sb.append("\n")
+    sb.append(term.dim("Requests:     "))
+    sb.append(res.total_requests.to_string())
+    sb.append("  (Success: ")
+    sb.append(term.green(res.successful_requests.to_string()))
+    sb.append(", Failed: ")
+    if res.failed_requests > 0 {
+        sb.append(term.red(res.failed_requests.to_string()))
+    } else {
+        sb.append("0")
+    }
+    sb.append(")\n")
+
+    sb.append(term.dim("Total Time:   "))
+    sb.append(format_float_short(res.total_duration_ms))
+    sb.append(" ms\n")
+
+    sb.append(term.dim("Throughput:   "))
+    sb.append(term.bold(format_float_short(res.rps)))
+    sb.append(" req/sec\n\n")
+
+    // Status Code Breakdown
+    sb.append(term.bold("Status Codes:\n"))
+    var s_keys : array<string, 0> = res.status_counts.keys()
+    var si : int32 = 0
+    while si < s_keys.len() {
+        var k : string = s_keys[si]
+        var count : int32 = res.status_counts[k]
+        var pct : float64 = (cast<float64>(count) / cast<float64>(res.total_requests)) * 100.0
+        sb.append("  [")
+        sb.append(k)
+        sb.append("]: ")
+        sb.append(count.to_string())
+        sb.append(" (")
+        sb.append(format_float_short(pct))
+        sb.append("%)\n")
+        si = si + 1
+    }
+    sb.append("\n")
+
+    // Latency Percentile Ladder
+    sb.append(term.bold("Latency Distribution:\n"))
+    sb.append("  min:       ")
+    sb.append(format_float_short(res.min_ms))
+    sb.append(" ms\n")
+    sb.append("  mean:      ")
+    sb.append(format_float_short(res.mean_ms))
+    sb.append(" ms\n")
+    sb.append("  p50 (med): ")
+    sb.append(format_float_short(res.median_ms))
+    sb.append(" ms\n")
+    sb.append("  p90:       ")
+    sb.append(format_float_short(res.p90_ms))
+    sb.append(" ms\n")
+    sb.append("  p95:       ")
+    sb.append(format_float_short(res.p95_ms))
+    sb.append(" ms\n")
+    sb.append("  p99:       ")
+    sb.append(format_float_short(res.p99_ms))
+    sb.append(" ms\n")
+    sb.append("  max:       ")
+    sb.append(format_float_short(res.max_ms))
+    sb.append(" ms\n")
+    sb.append("  stddev:    ")
+    sb.append(format_float_short(res.stddev_ms))
+    sb.append(" ms\n")
+
+    return sb.to_string()
+}

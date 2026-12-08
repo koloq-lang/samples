@@ -1,0 +1,13 @@
+[package]
+name = "notes"
+version = "0.1.0"
+edition = 1
+language = "kq"
+targets = [
+    "kqx",
+    "kqs",
+]
+description = "Shared notes for assistants: an MCP server protected by OAuth 2.1, its command-line client and an agent"
+
+[resolution]
+allow_global_libs = false

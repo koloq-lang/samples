@@ -1,0 +1,180 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Notes - The command line
+// ===========================================================================
+
+module notes
+
+import root
+import stdext
+import io
+import os
+import cli
+import appdata
+import encoding.json
+import net.oauth
+import mcp
+
+/# The command line of `notes`. #/
+export fn build_cli() -> cli.Parser {
+    var root : cli.Parser = cli.Parser.create("notes", "Shared notes for assistants: an MCP server protected by OAuth 2.1, and its client")
+
+    var serve : cli.Parser = root.add_subcommand("serve", "Serve the notes to MCP clients")
+    _ = serve.add_flag("stdio", "", "On standard input and output, for one local user, without OAuth")
+    _ = serve.add_option_default("port", "p", cli.ArgKind.INT, cli.int_val(8765), "HTTP port (on 127.0.0.1)")
+    _ = serve.add_option_default("issuer", "i", cli.ArgKind.STRING, cli.string_val(""), "The authorization server's issuer URL (or NXNOTES_ISSUER)")
+    _ = serve.add_option_default("resource", "r", cli.ArgKind.STRING, cli.string_val(""), "This server's identifier, the audience of its tokens (default: its URL)")
+    _ = serve.add_option_default("db", "d", cli.ArgKind.STRING, cli.string_val(""), "The notes database (default: notes.db in the data of notes)")
+
+    var login : cli.Parser = root.add_subcommand("login", "Sign in to a notes server")
+    _ = login.add_option_default("url", "u", cli.ArgKind.STRING, cli.string_val("http://127.0.0.1:8765/mcp"), "The server's endpoint")
+    _ = login.add_option_default("client", "c", cli.ArgKind.STRING, cli.string_val("notes-cli"), "This client's identifier at the authorization server")
+    _ = login.add_flag("device", "", "Sign in with a code typed on another device")
+    _ = login.add_flag("read-only", "", "Ask for notes:read only; a command that writes signs in again")
+
+    _ = root.add_subcommand("logout", "Revoke the token and forget the session")
+    _ = root.add_subcommand("whoami", "Show the session")
+    var add : cli.Parser = root.add_subcommand("add", "Add a note")
+    _ = add.add_positional("text", cli.ArgKind.STRING, "The note", true)
+    var find : cli.Parser = root.add_subcommand("find", "Find the notes that contain a word")
+    _ = find.add_positional("word", cli.ArgKind.STRING, "The word", true)
+    _ = root.add_subcommand("list", "List the notes")
+    var del : cli.Parser = root.add_subcommand("delete", "Delete a note")
+    _ = del.add_positional("id", cli.ArgKind.INT, "The note's number", true)
+    var agent : cli.Parser = root.add_subcommand("agent", "Let an assistant (a scripted model) note something down")
+    _ = agent.add_positional("text", cli.ArgKind.STRING, "What to note", true)
+    return root
+}
+
+fn cmd_serve(args : cli.ParsedArgs) -> int32 {
+    var db_path : string = args.get_string("db")
+    if db_path.len() == 0 {
+        db_path = appdata.data_path("notes", "notes.db")
+    }
+    var server : mcp.Server = build_server(db_path)
+    if args.get_bool("stdio") {
+        server.serve()
+        return 0
+    }
+    var issuer : string = args.get_string("issuer")
+    if issuer.len() == 0 {
+        issuer = os.get_env_or("NXNOTES_ISSUER", "")
+    }
+    if issuer.len() == 0 {
+        io.eprintln("notes serve: give the authorization server with --issuer (or NXNOTES_ISSUER), or use --stdio")
+        return 2
+    }
+    val port : string = args.get_int("port").to_string()
+    var resource : string = args.get_string("resource")
+    if resource.len() == 0 {
+        resource = "http://127.0.0.1:" + port + "/mcp"
+    }
+    _ = bind_protected(server, "127.0.0.1:" + port, issuer, resource)
+    io.println("notes: serving " + resource + " (notes in " + db_path + "), tokens of " + issuer)
+    io.flush()
+    server.serve_http()
+    return 0
+}
+
+fn print_notes(result : ai.ToolResult) {
+    val notes : encoding.json.JsonValue = result.structured().get("notes")
+    if notes.len() == 0 {
+        io.println("(no note)")
+    }
+    var i : int32 = 0
+    while i < notes.len() {
+        io.println(notes.at(i).get("id").as_int().to_string() + ". " + notes.at(i).get("text").as_string())
+        i = i + 1
+    }
+}
+
+fn with_server(args : cli.ParsedArgs, file : string, passphrase : string) -> int32 {
+    val command : string = args.subcommand()
+    val sub : cli.ParsedArgs = args.subcommand_args()
+    var session : Session = Session(file, passphrase)
+    session.load()
+    var conn : mcp.Client = connect(session, file, passphrase)
+    var code : int32 = 0
+    var result : ai.ToolResult = ai.ToolResult.text("")
+    if command == "add" {
+        var a : encoding.json.JsonValue = encoding.json.json_object()
+        a.set("text", encoding.json.json_string(sub.positional("text").as_string()))
+        result = conn.call_tool("add_note", a)
+        io.println(result.content())
+    } else if command == "find" or command == "list" {
+        var a : encoding.json.JsonValue = encoding.json.json_object()
+        var word : string = ""
+        if command == "find" {
+            word = sub.positional("word").as_string()
+        }
+        a.set("word", encoding.json.json_string(word))
+        result = conn.call_tool("find_notes", a)
+        print_notes(result)
+    } else if command == "delete" {
+        var a : encoding.json.JsonValue = encoding.json.json_object()
+        a.set("id", encoding.json.json_int(sub.positional("id").as_int()))
+        result = conn.call_tool("delete_note", a)
+        io.println(result.content())
+    } else if command == "agent" {
+        val text : string = sub.positional("text").as_string()
+        io.println(ask(scripted_model(text), conn, "Note this down: " + text))
+    }
+    if result.is_error() {
+        code = 1
+    }
+    conn.close()
+    return code
+}
+
+/# Runs the command line. @returns The exit code. #/
+export fn run() -> int32 {
+    var parser : cli.Parser = build_cli()
+    val args : cli.ParsedArgs = parser.parse_or_exit(os.args())
+    val command : string = args.subcommand()
+    val file : string = os.get_env_or("NXNOTES_SESSION", "")
+    var session_file : string = file
+    val passphrase : string = os.get_env_or("NXNOTES_PASSPHRASE", "")
+    try {
+        if command == "serve" {
+            return cmd_serve(args.subcommand_args())
+        }
+        if session_file.len() == 0 {
+            session_file = Session.default_file()
+        }
+        if command == "login" {
+            val sub : cli.ParsedArgs = args.subcommand_args()
+            var session : Session = Session(session_file, passphrase)
+            val scopes : array<string> = sign_in(session, sub.get_string("url"), sub.get_string("client"), sub.get_bool("device"), sub.get_bool("read-only"))
+            io.println("Signed in to " + sub.get_string("url") + " with " + scopes.join(" "))
+            return 0
+        }
+        if command == "logout" {
+            var session : Session = Session(session_file, passphrase)
+            session.load()
+            sign_out(session)
+            io.println("Signed out.")
+            return 0
+        }
+        if command == "whoami" {
+            var session : Session = Session(session_file, passphrase)
+            session.load()
+            io.println("server: " + session.url)
+            io.println("client: " + session.client_id)
+            io.println("scopes: " + session.token.scopes.join(" "))
+            return 0
+        }
+        if command.len() == 0 {
+            io.println(parser.help_text())
+            return 0
+        }
+        return with_server(args, session_file, passphrase)
+    } catch (e : SessionException) {
+        io.eprintln("notes: " + e.message)
+    } catch (e : net.oauth.OAuthException) {
+        io.eprintln("notes: " + e.message)
+    } catch (e : mcp.McpException) {
+        io.eprintln("notes: " + e.message)
+    }
+    return 1
+}

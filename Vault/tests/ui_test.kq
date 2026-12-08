@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// UI & Table Interface Unit Tests - Module vault
+// ===========================================================================
+
+program ui_test
+
+import test
+import vault
+
+fn test_ui_colors() {
+    var c_red : string = vault.UiColor.red("Error")
+    test.assert_true(c_red.contains("Error"))
+
+    var c_green : string = vault.UiColor.green("Success")
+    test.assert_true(c_green.contains("Success"))
+
+    var c_bold : string = vault.UiColor.bold("Important")
+    test.assert_true(c_bold.contains("Important"))
+}
+
+fn test_ui_helper() {
+    var masked : string = vault.UiHelper.mask_string("super-secret")
+    test.assert_eq<string>(masked, "********")
+
+    var empty_masked : string = vault.UiHelper.mask_string("")
+    test.assert_eq<string>(empty_masked, "")
+
+    var badge_weak : string = vault.UiHelper.render_entropy_badge(30.0)
+    test.assert_true(badge_weak.contains("WEAK"))
+
+    var badge_strong : string = vault.UiHelper.render_entropy_badge(120.0)
+    test.assert_true(badge_strong.contains("MILITARY"))
+
+    var padded : string = vault.UiHelper.pad_right("abc", 6)
+    test.assert_eq<int32>(padded.len(), 6)
+    test.assert_eq<string>(padded, "abc   ")
+}
+
+fn test_ui_table() {
+    var headers : array<string, 0> = ["Name", "Value"]
+    var widths : array<int32, 0> = [10, 10]
+    var tbl : vault.UiTable = vault.UiTable(headers, widths)
+
+    tbl.add_row(["Key1", "Val1"])
+    tbl.add_row(["Key2", "Val2"])
+
+    var rendered : string = tbl.render()
+    test.assert_true(rendered.contains("Name"))
+    test.assert_true(rendered.contains("Value"))
+    test.assert_true(rendered.contains("Key1"))
+    test.assert_true(rendered.contains("Val1"))
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("ui_colors", test_ui_colors)
+    runner.add("ui_helper", test_ui_helper)
+    runner.add("ui_table", test_ui_table)
+    return runner.run_and_report()
+}

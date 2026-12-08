@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Monitor - Signal Handling & Lifecycle Coordination
+// ===========================================================================
+
+module monitor
+
+import os.signal
+import time
+import io
+
+export actor class SignalCoordinator extends Actor {
+    private var is_shutdown : bool = false
+
+    virtual fn on_os_signal(sig : enum os.signal.Signal) var {
+        var sig_int : int32 = cast<int32>(sig)
+        io.println("\n[LIFECYCLE] Caught termination signal: " + sig_int.to_string() + " — Initiating orderly shutdown...")
+        self.is_shutdown = true
+    }
+
+    fn should_terminate() -> bool {
+        return self.is_shutdown
+    }
+
+    fn request_stop() var {
+        self.is_shutdown = true
+    }
+}
+
+export class LifecycleManager {
+    var is_active : bool
+
+    fn init() {
+        self.is_active = true
+    }
+
+    static fn install_hooks(coord : SignalCoordinator) {
+        try {
+            os.signal.notify(enum os.signal.Signal.SIGINT, coord)
+            os.signal.notify(enum os.signal.Signal.SIGTERM, coord)
+        } catch {
+            // Signal registration may not be supported in all environments
+        }
+    }
+
+    static fn uninstall_hooks() {
+        try {
+            os.signal.reset(enum os.signal.Signal.SIGINT)
+            os.signal.reset(enum os.signal.Signal.SIGTERM)
+        } catch {
+        }
+    }
+}

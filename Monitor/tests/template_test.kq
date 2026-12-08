@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Unit Tests - Alert Engine & HTML Templating
+// ===========================================================================
+
+program template_test
+
+import test
+import monitor
+
+fn make_dummy_host() -> monitor.HostInfo {
+    return monitor.HostInfo("prod-node-1", "linux", 8, 17179869184, "admin", "/home/admin", 1234, 4096)
+}
+
+fn test_default_template_compilation() {
+    var engine : monitor.AlertEngine = monitor.AlertEngine()
+    test.assert_true(engine.cpu_warning == 85.0)
+    test.assert_true(engine.cpu_critical == 95.0)
+}
+
+fn test_alert_evaluation_warning() {
+    var engine : monitor.AlertEngine = monitor.AlertEngine()
+    var host : monitor.HostInfo = make_dummy_host()
+
+    var cpu : monitor.CpuSnapshot = monitor.CpuSnapshot(8, 88.5)
+    var mem : monitor.MemorySnapshot = monitor.MemorySnapshot(1000, 500, 500, 50.0)
+    var disks : array<monitor.DiskSnapshot, 0> = []
+    disks.append(monitor.DiskSnapshot("/", 1000, 200, 800, 20.0))
+
+    var procs : array<monitor.ProcessEntry, 0> = []
+    procs.append(monitor.ProcessEntry(101, 1, "root", 45.0, 5.0, "worker-job"))
+
+    var frame : monitor.TelemetryFrame = monitor.TelemetryFrame("2026-10-16T15:00:00Z", 100, cpu, mem, disks, procs, [])
+
+    var events : array<monitor.AlertEvent, 0> = engine.evaluate(frame, host)
+    test.assert_eq(events.len(), 1)
+
+    var ev : monitor.AlertEvent = events[0]
+    test.assert_eq(ev.metric_name, "CPU Usage")
+    test.assert_eq(ev.level, "warning")
+    test.assert_false(ev.is_critical)
+    test.assert_true(ev.summary().contains("[WARN]"))
+    test.assert_true(ev.html_report.contains("alert-warning"))
+    test.assert_true(ev.html_report.contains("MONITORING WARNING"))
+    test.assert_true(ev.html_report.contains("prod-node-1"))
+    test.assert_true(ev.html_report.contains("PID 101 - worker-job"))
+}
+
+fn test_alert_evaluation_critical() {
+    var engine : monitor.AlertEngine = monitor.AlertEngine()
+    var host : monitor.HostInfo = make_dummy_host()
+
+    var cpu : monitor.CpuSnapshot = monitor.CpuSnapshot(8, 97.2)
+    var mem : monitor.MemorySnapshot = monitor.MemorySnapshot(1000, 10, 990, 99.0)
+    var disks : array<monitor.DiskSnapshot, 0> = []
+    disks.append(monitor.DiskSnapshot("/", 1000, 980, 20, 98.0))
+
+    var frame : monitor.TelemetryFrame = monitor.TelemetryFrame("2026-10-16T15:00:00Z", 200, cpu, mem, disks, [], [])
+
+    var events : array<monitor.AlertEvent, 0> = engine.evaluate(frame, host)
+    test.assert_eq(events.len(), 3) // CPU, Memory, Disk all critical!
+
+    test.assert_eq(events[0].metric_name, "CPU Usage")
+    test.assert_eq(events[0].level, "critical")
+    test.assert_true(events[0].is_critical)
+    test.assert_true(events[0].summary().contains("[CRIT]"))
+    test.assert_true(events[0].html_report.contains("alert-critical"))
+    test.assert_true(events[0].html_report.contains("ACTION REQUIRED IMMEDIATELY"))
+
+    test.assert_eq(events[1].metric_name, "Memory Usage")
+    test.assert_true(events[1].is_critical)
+
+    test.assert_eq(events[2].metric_name, "Disk Usage (/)")
+    test.assert_true(events[2].is_critical)
+}
+
+fn test_html_escaping_in_template() {
+    var engine : monitor.AlertEngine = monitor.AlertEngine()
+    var host : monitor.HostInfo = make_dummy_host()
+
+    var cpu : monitor.CpuSnapshot = monitor.CpuSnapshot(8, 92.0)
+    var mem : monitor.MemorySnapshot = monitor.MemorySnapshot(1000, 500, 500, 50.0)
+    var disks : array<monitor.DiskSnapshot, 0> = []
+
+    var procs : array<monitor.ProcessEntry, 0> = []
+    procs.append(monitor.ProcessEntry(999, 1, "root", 80.0, 1.0, "<script>malicious()</script>"))
+
+    var frame : monitor.TelemetryFrame = monitor.TelemetryFrame("2026-10-16T15:00:00Z", 50, cpu, mem, disks, procs, [])
+
+    var events : array<monitor.AlertEvent, 0> = engine.evaluate(frame, host)
+    test.assert_eq(events.len(), 1)
+
+    var html : string = events[0].html_report
+    test.assert_true(html.contains("&lt;script&gt;malicious()&lt;/script&gt;"))
+    test.assert_false(html.contains("<script>"))
+}
+
+fn test_custom_template() {
+    var engine : monitor.AlertEngine = monitor.AlertEngine()
+    var host : monitor.HostInfo = make_dummy_host()
+
+    var obraces : string = "{{}}"
+    var o : string = "@" + obraces[0:1]
+    var c : string = obraces[1:2]
+    var custom_tpl : string = "[CUSTOM-REPORT] Host=" + o + " hostname " + c + " Metric=" + o + " metric_name " + c + " Val=" + o + " current_val " + c
+    engine.set_template(custom_tpl)
+
+    var cpu : monitor.CpuSnapshot = monitor.CpuSnapshot(8, 89.0)
+    var mem : monitor.MemorySnapshot = monitor.MemorySnapshot(1000, 500, 500, 50.0)
+    var disks : array<monitor.DiskSnapshot, 0> = []
+
+    var frame : monitor.TelemetryFrame = monitor.TelemetryFrame("2026-10-16T15:00:00Z", 10, cpu, mem, disks, [], [])
+
+    var events : array<monitor.AlertEvent, 0> = engine.evaluate(frame, host)
+    test.assert_eq(events.len(), 1)
+
+    var html : string = events[0].html_report
+    test.assert_true(html.contains("[CUSTOM-REPORT] Host=prod-node-1 Metric=CPU Usage"))
+    test.assert_true(html.contains("Val=89"))
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("default_template_compilation", test_default_template_compilation)
+    runner.add("alert_evaluation_warning", test_alert_evaluation_warning)
+    runner.add("alert_evaluation_critical", test_alert_evaluation_critical)
+    runner.add("html_escaping_in_template", test_html_escaping_in_template)
+    runner.add("custom_template", test_custom_template)
+    return runner.run_and_report()
+}

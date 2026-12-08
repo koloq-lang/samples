@@ -1,0 +1,350 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Currencies window (interactive tui.Table component)
+// ===========================================================================
+
+program money
+
+import tui
+import term
+
+class CurrencyItem {
+    var code : string
+    var symbol : string
+    var name : string
+    var decimals : string
+    var is_base : bool
+
+    fn init(code : string, symbol : string, name : string, decimals : string, is_base : bool) var {
+        self.code = code
+        self.symbol = symbol
+        self.name = name
+        self.decimals = decimals
+        self.is_base = is_base
+    }
+}
+
+class CurrenciesView extends tui.Widget {
+    var table : tui.Table
+    var currencies : array<CurrencyItem, 0>
+    var title : string
+    var desk : tui.Desktop
+    var wallet : WalletDocument
+    var i18n : I18n
+    var has_context : bool
+
+    fn init() var {
+        super.init(true)
+        self.has_context = false
+        self.title = "Currencies"
+
+        var headers : array<string, 0> = ["Code", "Symbol", "Name", "Decimals"]
+        var widths : array<tui.Constraint, 0> = [
+            tui.Constraint.fixed(8),
+            tui.Constraint.fixed(10),
+            tui.Constraint.fill(1),
+            tui.Constraint.fixed(12)
+        ]
+
+        self.table = tui.Table(headers, widths)
+        self.table.set_column_alignment(0, tui.Alignment.CENTER)
+        self.table.set_column_alignment(1, tui.Alignment.CENTER)
+        self.table.set_column_alignment(2, tui.Alignment.LEFT)
+        self.table.set_column_alignment(3, tui.Alignment.CENTER)
+        self.table.set_column_separator("│")
+
+        var sel_st : tui.Style = tui.Style(tui.Color.white(), tui.Color.blue()).bold()
+        self.table.set_selected_style(sel_st)
+        self.table.set_sort(0, true) // Default sort: currency code, ascending
+
+        self.load_defaults()
+    }
+
+    fn load_from_wallet(wallet : WalletDocument) var {
+        self.wallet = wallet
+        var saved_idx : int32 = self.table.selected_index
+        self.currencies = []
+        var i : int32 = 0
+        while i < wallet.currencies.len() {
+            var c : Currency = wallet.currencies[i]
+            var is_base : bool = (c.code == wallet.metadata.base_currency)
+            var n_str : string = c.name
+            if is_base { n_str = n_str + " (Base)" }
+            self.currencies.append(CurrencyItem(c.code, c.symbol, n_str, "{c.decimals}", is_base))
+            i = i + 1
+        }
+
+        self.table.clear()
+        i = 0
+        while i < self.currencies.len() {
+            var ci : CurrencyItem = self.currencies[i]
+            var row : array<string, 0> = [ci.code, ci.symbol, ci.name, ci.decimals]
+            self.table.add_row_with_tag(row, ci.code)
+            i = i + 1
+        }
+        if saved_idx >= 0 and saved_idx < self.currencies.len() {
+            self.table.selected_index = saved_idx
+        } else if self.currencies.len() > 0 {
+            self.table.selected_index = 0
+        }
+        self.is_dirty = true
+    }
+
+    fn load_defaults() var {
+        self.currencies = []
+        self.currencies.append(CurrencyItem("EUR", "€", "Euro (Base)", "2", true))
+        self.currencies.append(CurrencyItem("USD", "$", "Dollar US", "2", false))
+        self.currencies.append(CurrencyItem("CHF", "CHF", "Franc Suisse", "2", false))
+        self.currencies.append(CurrencyItem("GBP", "£", "Livre Sterling", "2", false))
+        self.currencies.append(CurrencyItem("JPY", "¥", "Yen Japonais", "0", false))
+
+        self.table.clear()
+        var i : int32 = 0
+        while i < self.currencies.len() {
+            var c : CurrencyItem = self.currencies[i]
+            var row : array<string, 0> = [c.code, c.symbol, c.name, c.decimals]
+            self.table.add_row_with_tag(row, c.code)
+            i = i + 1
+        }
+    }
+
+    fn update_headers(i18n : I18n) var {
+        var headers : array<string, 0> = [
+            i18n.t("th.code"),
+            i18n.t("th.symbol"),
+            i18n.t("th.name"),
+            i18n.t("th.decimals")
+        ]
+        self.table.set_headers(headers)
+        self.is_dirty = true
+    }
+
+    fn open_new_dialog() var {
+        if not self.has_context { return }
+        var dlg : CurrencyDialogWindow = CurrencyDialogWindow.create(
+            self.desk,
+            self.wallet,
+            self.i18n,
+            true,
+            Currency("", "", "", 2, "")
+        )
+        self.desk.add_window(dlg.win)
+        self.desk.bring_to_front(dlg.win)
+    }
+
+    fn open_edit_dialog() var {
+        if not self.has_context { return }
+        var sel_code : string = self.table.get_selected_tag()
+        if sel_code.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.currencies.len() {
+            sel_code = self.currencies[self.table.selected_index].code
+        }
+        if sel_code.len() > 0 {
+            var cur : Currency = self.wallet.get_currency_by_code(sel_code)
+            var dlg : CurrencyDialogWindow = CurrencyDialogWindow.create(
+                self.desk,
+                self.wallet,
+                self.i18n,
+                false,
+                cur
+            )
+            self.desk.add_window(dlg.win)
+            self.desk.bring_to_front(dlg.win)
+        }
+    }
+
+    fn trigger_delete() var {
+        if not self.has_context { return }
+        var sel_code : string = self.table.get_selected_tag()
+        if sel_code.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.currencies.len() {
+            sel_code = self.currencies[self.table.selected_index].code
+        }
+        if sel_code.len() > 0 {
+            var cur : Currency = self.wallet.get_currency_by_code(sel_code)
+            if self.wallet.is_currency_used(sel_code) {
+                var alert : MessageDialogWindow = MessageDialogWindow.create(
+                    self.desk,
+                    self.i18n.t("dialog.error.title"),
+                    self.i18n.t("dialog.error.cur_in_use")
+                )
+                self.desk.add_window(alert.win)
+                self.desk.bring_to_front(alert.win)
+                return
+            }
+            var confirm_dlg : ConfirmDeleteCurrencyDialogWindow = ConfirmDeleteCurrencyDialogWindow.create(
+                self.desk,
+                self.wallet,
+                self.i18n,
+                cur.code,
+                cur.name
+            )
+            self.desk.add_window(confirm_dlg.win)
+            self.desk.bring_to_front(confirm_dlg.win)
+        }
+    }
+
+    fn set_selected_as_base() var {
+        if not self.has_context { return }
+        var sel_code : string = self.table.get_selected_tag()
+        if sel_code.len() == 0 and self.table.selected_index >= 0 and self.table.selected_index < self.currencies.len() {
+            sel_code = self.currencies[self.table.selected_index].code
+        }
+        if sel_code.len() > 0 {
+            self.wallet.metadata.base_currency = sel_code
+            self.wallet.is_dirty = true
+            self.load_from_wallet(self.wallet)
+        }
+    }
+
+    override fn render(area : tui.Rect, var buf : tui.Buffer) var {
+        if area.width <= 0 or area.height <= 0 { return }
+
+        if DesktopActions.currencies_changed {
+            DesktopActions.currencies_changed = false
+            if self.has_context {
+                self.load_from_wallet(self.wallet)
+            }
+        }
+
+        var bg_col : tui.Color = tui.Color.indexed(7)
+        var default_style : tui.Style = tui.Style(tui.Color.black(), bg_col)
+        var title_style : tui.Style = tui.Style(tui.Color.black(), bg_col).bold()
+        var hotkey_bracket_style : tui.Style = tui.Style(tui.Color.red(), bg_col).bold()
+
+        // 1. Fill the background
+        buf.fill(area, ' ', default_style)
+
+        var start_x : int32 = area.x + 1
+        var max_w : int32 = area.width - 2
+        if max_w <= 0 { return }
+
+        // 2. Title
+        buf.set_string(start_x, area.y, "=== " + self.title + " ===", title_style, max_w)
+
+        // 3. Standard tui.Table
+        var table_rect : tui.Rect = tui.Rect(start_x, area.y + 2, max_w, area.height - 4)
+        if table_rect.height > 0 and table_rect.width > 0 {
+            self.table.render(table_rect, buf)
+        }
+
+        // 4. Command bar, adapted to the width
+        if area.height >= 3 {
+            var cmd_y : int32 = area.y + area.height - 1
+            var end_x : int32 = area.x + area.width - 1
+            var cur_c : int32 = start_x
+
+            // [+] New
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[+]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_n : string = " New  "
+                if self.has_context { lbl_n = " " + self.i18n.t("cmd.new") + "  " }
+                if max_w < 50 { lbl_n = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_n, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_n.len()
+            }
+
+            // [M] Edit
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[M]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_m : string = " Edit  "
+                if self.has_context { lbl_m = " " + self.i18n.t("cmd.edit") + "  " }
+                if max_w < 50 { lbl_m = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_m, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_m.len()
+            }
+
+            // [Del] Delete
+            var k_del : string = "[Del]"
+            if self.has_context { k_del = self.i18n.t("cmd.key_del") }
+            if cur_c + k_del.len() <= end_x {
+                buf.set_string(cur_c, cmd_y, k_del, hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + k_del.len()
+                var lbl_s : string = " Delete  "
+                if self.has_context { lbl_s = " " + self.i18n.t("cmd.delete") + "  " }
+                if max_w < 50 { lbl_s = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_s, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_s.len()
+            }
+
+            // [D] Set Base
+            if cur_c + 3 <= end_x {
+                buf.set_string(cur_c, cmd_y, "[D]", hotkey_bracket_style, end_x - cur_c)
+                cur_c = cur_c + 3
+                var lbl_d : string = " Set Base  "
+                if self.has_context { lbl_d = " " + self.i18n.t("cmd.set_base") + "  " }
+                if max_w < 50 { lbl_d = "  " }
+                buf.set_string(cur_c, cmd_y, lbl_d, default_style, end_x - cur_c)
+                cur_c = cur_c + lbl_d.len()
+            }
+        }
+    }
+
+    override fn handle_event(ev : tui.Event) var -> bool {
+        if ev.event_type == tui.EventType.KEY {
+            if ev.key == term.Key.ENTER or ev.ch == 'm' or ev.ch == 'M' {
+                self.open_edit_dialog()
+                return true
+            } else if (ev.key == term.Key.CHAR and (ev.ch == '+' or ev.ch == 'n' or ev.ch == 'N' or ev.ch == 'a' or ev.ch == 'A')) or ev.key == term.Key.INSERT {
+                self.open_new_dialog()
+                return true
+            } else if ev.key == term.Key.DELETE or (ev.key == term.Key.CHAR and (ev.ch == 's' or ev.ch == 'S')) {
+                self.trigger_delete()
+                return true
+            } else if ev.ch == 'd' or ev.ch == 'D' {
+                self.set_selected_as_base()
+                return true
+            }
+        }
+
+        if self.table.handle_event(ev) {
+            if self.table.is_activated {
+                self.table.is_activated = false
+                self.open_edit_dialog()
+            }
+            self.is_dirty = true
+            return true
+        }
+        return false
+    }
+}
+
+class CurrenciesWindow {
+    var win : tui.Window
+    var view : CurrenciesView
+
+    fn init() var {
+        self.win = tui.Window("", tui.Rect(4, 3, 76, 16))
+        self.view = CurrenciesView()
+        self.win.set_content(cast<tui.Widget>(self.view))
+    }
+
+    fn set_context(desk : tui.Desktop, wallet : WalletDocument, i18n : I18n) var {
+        self.view.desk = desk
+        self.view.wallet = wallet
+        self.view.i18n = i18n
+        self.view.has_context = true
+    }
+
+    fn load_from_wallet(wallet : WalletDocument) var {
+        self.view.load_from_wallet(wallet)
+    }
+
+    fn update_text(i18n : I18n) var {
+        self.view.i18n = i18n
+        self.win.title = i18n.t("win.currencies.title")
+        self.view.title = i18n.t("win.currencies.title")
+        self.view.update_headers(i18n)
+        if self.view.has_context {
+            self.view.load_from_wallet(self.view.wallet)
+        }
+        self.view.is_dirty = true
+    }
+
+    static fn create(i18n : I18n) -> CurrenciesWindow {
+        var w : CurrenciesWindow = CurrenciesWindow()
+        w.update_text(i18n)
+        return w
+    }
+}

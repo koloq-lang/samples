@@ -1,0 +1,133 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Probe - Request & Model Unit Tests
+// ===========================================================================
+
+program request_test
+
+import test
+import net.http
+import probe
+
+fn test_request_config() {
+    var cfg : probe.RequestConfig = probe.RequestConfig()
+    test.assert_eq<string>(cfg.method, "GET")
+    test.assert_eq<string>(cfg.url, "")
+    test.assert_eq<int64>(cfg.timeout_ms, 10000)
+    test.assert_false(cfg.insecure_tls)
+
+    cfg.method = "POST"
+    cfg.url = "http://localhost:8080/api"
+    cfg.set_header("Authorization", "Bearer token123")
+    cfg.body = "{{\"action\":\"ping\"}}"
+
+    test.assert_eq<string>(cfg.headers["Authorization"], "Bearer token123")
+
+    var json_str : string = cfg.to_json()
+    test.assert_true(json_str.contains("POST"))
+    test.assert_true(json_str.contains("Bearer token123"))
+    test.assert_true(json_str.contains("localhost:8080"))
+}
+
+fn test_response_summary() {
+    test.assert_eq<string>(probe.status_text_for(200), "OK")
+    test.assert_eq<string>(probe.status_text_for(201), "Created")
+    test.assert_eq<string>(probe.status_text_for(301), "Moved Permanently")
+    test.assert_eq<string>(probe.status_text_for(400), "Bad Request")
+    test.assert_eq<string>(probe.status_text_for(404), "Not Found")
+    test.assert_eq<string>(probe.status_text_for(500), "Internal Server Error")
+
+    var resp : probe.ResponseSummary = probe.ResponseSummary(200)
+    test.assert_eq<int32>(resp.status_code, 200)
+    test.assert_eq<string>(resp.status_text, "OK")
+    resp.latency_ms = 12.5
+    resp.size_bytes = 1024
+    resp.content_type = "application/json"
+    resp.headers["X-Request-Id"] = "req-999"
+
+    var json_str : string = resp.to_json()
+    test.assert_true(json_str.contains("200"))
+    test.assert_true(json_str.contains("OK"))
+    test.assert_true(json_str.contains("12.5"))
+    test.assert_true(json_str.contains("req-999"))
+}
+
+fn test_benchmark_models() {
+    var b_cfg : probe.BenchmarkConfig = probe.BenchmarkConfig("http://api.example.com", 100)
+    test.assert_eq<string>(b_cfg.url, "http://api.example.com")
+    test.assert_eq<int32>(b_cfg.requests, 100)
+    test.assert_eq<string>(b_cfg.method, "GET")
+
+    var b_res : probe.BenchmarkResult = probe.BenchmarkResult("http://api.example.com")
+    b_res.total_requests = 100
+    b_res.successful_requests = 98
+    b_res.failed_requests = 2
+    b_res.rps = 450.5
+    b_res.min_ms = 1.2
+    b_res.max_ms = 15.8
+    b_res.mean_ms = 3.4
+    b_res.median_ms = 2.9
+    b_res.p95_ms = 8.1
+    b_res.status_counts["200"] = 98
+    b_res.status_counts["500"] = 2
+
+    var json_str : string = b_res.to_json()
+    test.assert_true(json_str.contains("api.example.com"))
+    test.assert_true(json_str.contains("450.5"))
+    test.assert_true(json_str.contains("98"))
+}
+
+fn test_tls_cert_summary() {
+    var cert : probe.TlsCertSummary = probe.TlsCertSummary()
+    cert.subject = "CN=api.example.com"
+    cert.issuer = "CN=Example Root CA"
+    cert.common_name = "api.example.com"
+    cert.san = ["dns:api.example.com", "dns:example.com"]
+    cert.cipher = "TLS_AES_256_GCM_SHA384"
+    cert.tls_version = "TLSv1.3"
+    cert.is_valid = true
+    cert.days_remaining = 180
+
+    var json_str : string = cert.to_json()
+    test.assert_true(json_str.contains("api.example.com"))
+    test.assert_true(json_str.contains("TLS_AES_256_GCM_SHA384"))
+    test.assert_true(json_str.contains("180"))
+}
+
+fn test_url_normalization() {
+    test.assert_eq<string>(probe.normalize_url("api.example.com/v1"), "http://api.example.com/v1")
+    test.assert_eq<string>(probe.normalize_url("http://api.example.com"), "http://api.example.com")
+    test.assert_eq<string>(probe.normalize_url("https://secure.example.com"), "https://secure.example.com")
+}
+
+fn test_method_parsing() {
+    test.assert_true(probe.parse_http_method("get") == enum net.http.Method.GET)
+    test.assert_true(probe.parse_http_method("POST") == enum net.http.Method.POST)
+    test.assert_true(probe.parse_http_method("put") == enum net.http.Method.PUT)
+    test.assert_true(probe.parse_http_method("DELETE") == enum net.http.Method.DELETE)
+    test.assert_true(probe.parse_http_method("patch") == enum net.http.Method.PATCH)
+    test.assert_true(probe.parse_http_method("HEAD") == enum net.http.Method.HEAD)
+    test.assert_true(probe.parse_http_method("options") == enum net.http.Method.OPTIONS)
+}
+
+fn test_engine_invalid_url() {
+    var engine : probe.RequestEngine = probe.RequestEngine()
+    var cfg : probe.RequestConfig = probe.RequestConfig()
+    cfg.url = "http://[invalid-url"
+    var resp : probe.ResponseSummary = engine.execute(cfg)
+    test.assert_eq<int32>(resp.status_code, 0)
+    test.assert_true(resp.error_msg.contains("Invalid URL"))
+}
+
+fn main() -> int32 {
+    var runner : test.TestRunner = test.TestRunner()
+    runner.add("request_config", test_request_config)
+    runner.add("response_summary", test_response_summary)
+    runner.add("benchmark_models", test_benchmark_models)
+    runner.add("tls_cert_summary", test_tls_cert_summary)
+    runner.add("url_normalization", test_url_normalization)
+    runner.add("method_parsing", test_method_parsing)
+    runner.add("engine_invalid_url", test_engine_invalid_url)
+    return runner.run_and_report()
+}

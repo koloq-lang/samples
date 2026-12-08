@@ -1,0 +1,459 @@
+// Copyright (c) 2026 Koloq contributors
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ===========================================================================
+// Money - Application entry point: MDI desktop and windows
+// ===========================================================================
+
+program money
+
+import io
+import text
+import tui
+import term
+import fs
+
+fn clamp_windows_bounds(var desk : tui.Desktop, max_w : int32, max_h : int32) {
+    if max_w <= 0 or max_h <= 0 { return }
+    var desk_h : int32 = max_h - 2
+    if desk_h < 4 { desk_h = 4 }
+
+    var i : int32 = 0
+    while i < desk.windows.len() {
+        var win : tui.Window = desk.windows[i]
+        if win.area.width > max_w - 2 {
+            win.area.width = max_w - 2
+        }
+        if win.area.width < 20 {
+            win.area.width = 20
+        }
+        if win.area.height > desk_h {
+            win.area.height = desk_h
+        }
+        if win.area.height < 6 {
+            win.area.height = 6
+        }
+
+        if win.area.x < 1 {
+            win.area.x = 1
+        }
+        if win.area.x + win.area.width > max_w {
+            win.area.x = max_w - win.area.width
+            if win.area.x < 1 { win.area.x = 1 }
+        }
+
+        if win.area.y < 1 {
+            win.area.y = 1
+        }
+        if win.area.y + win.area.height > max_h - 1 {
+            win.area.y = max_h - 1 - win.area.height
+            if win.area.y < 1 { win.area.y = 1 }
+        }
+        i = i + 1
+    }
+}
+
+fn render_screen(menu_bar : tui.MenuBar, var desk : tui.Desktop, status_line : tui.StatusLine, var terminal : tui.Terminal) {
+    desk.set_bounds(tui.Rect(0, 1, terminal.width, terminal.height - 2))
+    clamp_windows_bounds(desk, terminal.width, terminal.height)
+    terminal.clear()
+    desk.render(tui.Rect(0, 1, terminal.width, terminal.height - 2), terminal.current_buffer)
+    status_line.render(tui.Rect(0, terminal.height - 1, terminal.width, 1), terminal.current_buffer)
+    menu_bar.render(tui.Rect(0, 0, terminal.width, 1), terminal.current_buffer)
+    terminal.present()
+}
+
+fn main() -> int32 {
+    // 1. Internationalisation engine
+    var i18n : I18n = I18n()
+
+    // 2. TUI terminal driver (size, buffers and lifecycle)
+    var terminal : tui.Terminal = tui.Terminal()
+
+    // 3. Load the wallet document (.money)
+    var wallet : WalletDocument = WalletStore.load_user_wallet()
+    if wallet.metadata.language != "" {
+        i18n.set_language(wallet.metadata.language)
+    }
+
+    // 4. Build the global bars, with their shortcuts
+    var alt_mode : bool = false
+    var menu_bar : tui.MenuBar = DesktopUIBuilder.build_menu_bar(i18n, alt_mode)
+    var status_line : tui.StatusLine = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+
+    // 5. Create the MDI desktop and the window manager
+    var desk : tui.Desktop = tui.Desktop(tui.DesktopPattern.SOLID)
+    desk.background_ch = ' '
+    desk.background_style.fg = tui.Color.indexed(8)
+    desk.background_style.bg = tui.Color.indexed(238)
+    var wm : WindowManager = WindowManager(desk, i18n, wallet)
+
+    // 6. Interactive run, or a single static blit
+    var is_interactive : bool = false
+    try {
+        if term.is_atty(term.Stream.STDIN) and term.is_atty(term.Stream.STDOUT) {
+            is_interactive = true
+        }
+    } catch {
+        is_interactive = false
+    }
+
+    if is_interactive {
+        terminal.enter_fullscreen()
+
+        try {
+            var running : bool = true
+            while running {
+                render_screen(menu_bar, desk, status_line, terminal)
+
+                var t_ev : tui.Event = terminal.read_event(-1)
+
+                if t_ev.event_type == tui.EventType.RESIZE {
+                    var new_w : int32 = t_ev.resize_width
+                    var new_h : int32 = t_ev.resize_height
+                    if new_w > 0 and new_h > 0 {
+                        terminal.resize(new_w, new_h)
+                        desk.set_bounds(tui.Rect(0, 1, new_w, new_h - 2))
+                        clamp_windows_bounds(desk, terminal.width, terminal.height)
+                        terminal.clear_screen()
+                    }
+                } else if t_ev.event_type == tui.EventType.MOUSE {
+                    if menu_bar.handle_event(t_ev) {
+                        alt_mode = (menu_bar.active_menu_index >= 0 or menu_bar.alt_active)
+                    } else {
+                        _ = desk.handle_event(t_ev)
+                    }
+                } else if t_ev.event_type == tui.EventType.KEY {
+                    var key_code : enum term.Key = t_ev.key
+                    var ch : char = t_ev.ch
+
+                    if key_code == term.Key.CTRL_C {
+                        running = false
+                    } else if menu_bar.handle_event(t_ev) {
+                        alt_mode = (menu_bar.active_menu_index >= 0 or menu_bar.alt_active)
+                    } else if (t_ev.alt and key_code == term.Key.F3) or (t_ev.ctrl and (ch == 'w' or ch == 'W')) or key_code == term.Key.ESCAPE {
+                        desk.close_active()
+                    } else if key_code == term.Key.F1 {
+                        wm.open_help_window()
+                    } else if (t_ev.alt and (ch == 'x' or ch == 'X')) or ch == 'q' or ch == 'Q' {
+                        running = false
+                    } else if t_ev.ctrl and (ch == 'a' or ch == 'A') {
+                        wm.open_or_front(wm.w_acc.win)
+                    } else if t_ev.ctrl and (ch == 'l' or ch == 'L') {
+                        DesktopActions.open_ledger_requested = true
+                    } else if t_ev.ctrl and (ch == 'n' or ch == 'N') {
+                        DesktopActions.new_wallet_requested = true
+                    } else if t_ev.ctrl and (ch == 'o' or ch == 'O') {
+                        DesktopActions.open_wallet_requested = true
+                    } else if t_ev.ctrl and (ch == 's' or ch == 'S') {
+                        DesktopActions.save_wallet_requested = true
+                    } else if t_ev.ctrl and (ch == 'p' or ch == 'P') {
+                        wm.open_or_front(wm.w_sch.win)
+                    } else if t_ev.ctrl and (ch == 'b' or ch == 'B') {
+                        wm.open_or_front(wm.w_bgt.win)
+                    } else if t_ev.ctrl and (ch == 'r' or ch == 'R') {
+                        DesktopActions.open_reports_requested = true
+                    } else if t_ev.ctrl and (ch == 'x' or ch == 'X') {
+                        DesktopActions.cut_requested = true
+                    } else if t_ev.ctrl and (ch == 'c' or ch == 'C') {
+                        DesktopActions.copy_requested = true
+                    } else if t_ev.ctrl and (ch == 'v' or ch == 'V') {
+                        DesktopActions.paste_requested = true
+                    } else if desk.handle_event(t_ev) {
+                        // Consumed by the active widget or window (UP/DOWN navigation, Enter, etc.)
+                    } else if key_code == term.Key.TAB or key_code == term.Key.F6 {
+                        desk.focus_next()
+                    } else if key_code == term.Key.F4 {
+                        desk.cascade(tui.Rect(0, 1, terminal.width, terminal.height - 2))
+                    } else if key_code == term.Key.F5 {
+                        desk.tile(tui.Rect(0, 1, terminal.width, terminal.height - 2))
+                    }
+                }
+
+                // Menu and bar commands
+                if DesktopActions.quit_requested {
+                    DesktopActions.quit_requested = false
+                    running = false
+                }
+                if DesktopActions.close_active_requested {
+                    DesktopActions.close_active_requested = false
+                    desk.close_active()
+                }
+                if DesktopActions.cascade_requested {
+                    DesktopActions.cascade_requested = false
+                    desk.cascade(tui.Rect(0, 1, terminal.width, terminal.height - 2))
+                }
+                if DesktopActions.tile_requested {
+                    DesktopActions.tile_requested = false
+                    desk.tile(tui.Rect(0, 1, terminal.width, terminal.height - 2))
+                }
+                if DesktopActions.new_wallet_requested {
+                    DesktopActions.new_wallet_requested = false
+                    var w_new : NewFileWindow = NewFileWindow.create(desk, i18n, fs.cwd())
+                    desk.add_window(w_new.win)
+                    desk.bring_to_front(w_new.win)
+                }
+                if DesktopActions.open_wallet_requested {
+                    DesktopActions.open_wallet_requested = false
+                    var w_open : OpenFileWindow = OpenFileWindow.create(desk, i18n, fs.cwd())
+                    desk.add_window(w_open.win)
+                    desk.bring_to_front(w_open.win)
+                }
+                if DesktopActions.wallet_open_confirmed {
+                    DesktopActions.wallet_open_confirmed = false
+                    var open_p : string = DesktopActions.wallet_to_open
+                    if open_p.len() > 0 {
+                        try {
+                            wallet = WalletStore.load_from_file(open_p)
+                            wallet.file_path = open_p
+                            if wallet.metadata.language != "" {
+                                i18n.set_language(wallet.metadata.language)
+                                menu_bar = DesktopUIBuilder.build_menu_bar(i18n, alt_mode)
+                                wm.update_all_texts(i18n)
+                            }
+                            wm.set_wallet(wallet)
+                            DesktopActions.status_notification = i18n.t("status.wallet_opened") + " (" + open_p + ")"
+                        } catch (e : Exception) {
+                            var msg_err : MessageDialogWindow = MessageDialogWindow.create(desk, i18n.t("dialog.error.title"), i18n.t("dialog.error.file_read") + "\n" + open_p)
+                            desk.add_window(msg_err.win)
+                            desk.bring_to_front(msg_err.win)
+                        }
+                        status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                        wm.update_welcome_text()
+                    }
+                }
+                if DesktopActions.wallet_new_confirmed {
+                    DesktopActions.wallet_new_confirmed = false
+                    var new_p : string = DesktopActions.wallet_to_new
+                    if new_p.len() > 0 {
+                        if not new_p.ends_with(".money") {
+                            new_p = new_p + ".money"
+                        }
+                        wallet = WalletStore.create_default_wallet()
+                        wallet.metadata.language = i18n.get_language()
+                        wallet.file_path = new_p
+                        wallet.is_dirty = true
+                        var save_ok : bool = false
+                        try {
+                            save_ok = WalletStore.save_to_file(wallet, new_p)
+                        } catch {
+                            save_ok = false
+                        }
+                        if save_ok {
+                            wm.set_wallet(wallet)
+                            DesktopActions.status_notification = i18n.t("status.wallet_created") + " (" + new_p + ")"
+                        } else {
+                            var msg_err : MessageDialogWindow = MessageDialogWindow.create(desk, i18n.t("dialog.error.title"), i18n.t("dialog.error.file_write") + "\n" + new_p)
+                            desk.add_window(msg_err.win)
+                            desk.bring_to_front(msg_err.win)
+                        }
+                        status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                        wm.update_welcome_text()
+                    }
+                }
+                if DesktopActions.save_wallet_requested {
+                    DesktopActions.save_wallet_requested = false
+                    var save_target : string = wallet.file_path
+                    if save_target == "" {
+                        var w_save_new : NewFileWindow = NewFileWindow.create(desk, i18n, fs.cwd())
+                        desk.add_window(w_save_new.win)
+                        desk.bring_to_front(w_save_new.win)
+                    } else {
+                        var save_ok : bool = false
+                        try {
+                            save_ok = WalletStore.save_to_file(wallet, save_target)
+                        } catch {
+                            save_ok = false
+                        }
+                        if save_ok {
+                            DesktopActions.status_notification = i18n.t("status.wallet_saved") + " (" + save_target + ")"
+                        } else {
+                            var msg_err : MessageDialogWindow = MessageDialogWindow.create(desk, i18n.t("dialog.error.title"), i18n.t("dialog.error.file_write") + "\n" + save_target)
+                            desk.add_window(msg_err.win)
+                            desk.bring_to_front(msg_err.win)
+                        }
+                        status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                        wm.update_welcome_text()
+                    }
+                }
+                if DesktopActions.save_as_wallet_requested {
+                    DesktopActions.save_as_wallet_requested = false
+                    var w_save_as : SaveAsFileWindow = SaveAsFileWindow.create(desk, i18n, fs.cwd(), wallet.file_path)
+                    desk.add_window(w_save_as.win)
+                    desk.bring_to_front(w_save_as.win)
+                }
+                if DesktopActions.wallet_save_as_confirmed {
+                    DesktopActions.wallet_save_as_confirmed = false
+                    var save_as_p : string = DesktopActions.wallet_to_save_as
+                    if save_as_p.len() > 0 {
+                        if not save_as_p.ends_with(".money") {
+                            save_as_p = save_as_p + ".money"
+                        }
+                        var save_ok : bool = false
+                        try {
+                            save_ok = WalletStore.save_to_file(wallet, save_as_p)
+                        } catch {
+                            save_ok = false
+                        }
+                        if save_ok {
+                            wallet.file_path = save_as_p
+                            wm.set_wallet(wallet)
+                            DesktopActions.status_notification = i18n.t("status.wallet_saved") + " (" + save_as_p + ")"
+                        } else {
+                            var msg_err : MessageDialogWindow = MessageDialogWindow.create(desk, i18n.t("dialog.error.title"), i18n.t("dialog.error.file_write") + "\n" + save_as_p)
+                            desk.add_window(msg_err.win)
+                            desk.bring_to_front(msg_err.win)
+                        }
+                        status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                        wm.update_welcome_text()
+                    }
+                }
+                if DesktopActions.open_accounts_requested {
+                    DesktopActions.open_accounts_requested = false
+                    wm.open_or_front(wm.w_acc.win)
+                }
+                if DesktopActions.open_ledger_requested {
+                    DesktopActions.open_ledger_requested = false
+                    wm.w_tx.set_context(desk, wallet, i18n)
+                    wm.w_tx.load_from_wallet(wallet, DesktopActions.selected_account_id, i18n)
+                    status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                    wm.open_or_front(wm.w_tx.win)
+                }
+                if DesktopActions.open_scheduled_requested {
+                    DesktopActions.open_scheduled_requested = false
+                    wm.open_or_front(wm.w_sch.win)
+                }
+                if DesktopActions.open_categories_requested {
+                    DesktopActions.open_categories_requested = false
+                    wm.open_or_front(wm.w_cat.win)
+                }
+                if DesktopActions.open_currencies_requested {
+                    DesktopActions.open_currencies_requested = false
+                    wm.open_or_front(wm.w_cur.win)
+                }
+                if DesktopActions.open_languages_requested {
+                    DesktopActions.open_languages_requested = false
+                    wm.open_or_front(wm.w_lang.win)
+                }
+                if DesktopActions.open_budgets_requested {
+                    DesktopActions.open_budgets_requested = false
+                    wm.open_or_front(wm.w_bgt.win)
+                }
+                if DesktopActions.open_reports_requested {
+                    DesktopActions.open_reports_requested = false
+                    wm.w_rep.set_context(desk, wallet, i18n)
+                    wm.w_rep.load_from_wallet(wallet)
+                    wm.open_or_front(wm.w_rep.win)
+                }
+                if DesktopActions.open_about_requested {
+                    DesktopActions.open_about_requested = false
+                    wm.open_or_front(wm.w_about.win)
+                }
+                if DesktopActions.open_help_requested {
+                    DesktopActions.open_help_requested = false
+                    wm.open_help_window()
+                }
+                if DesktopActions.copy_requested {
+                    DesktopActions.copy_requested = false
+                    var top_w : tui.Window = desk.get_active_window()
+                    DesktopActions.clipboard_data = top_w.title
+                    DesktopActions.status_notification = i18n.t("status.clipboard_copy")
+                    status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                }
+                if DesktopActions.cut_requested {
+                    DesktopActions.cut_requested = false
+                    var top_w : tui.Window = desk.get_active_window()
+                    DesktopActions.clipboard_data = top_w.title
+                    DesktopActions.status_notification = i18n.t("status.clipboard_cut")
+                    status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                }
+                if DesktopActions.paste_requested {
+                    DesktopActions.paste_requested = false
+                    if DesktopActions.clipboard_data != "" {
+                        DesktopActions.status_notification = i18n.t("status.clipboard_paste")
+                    } else {
+                        DesktopActions.status_notification = i18n.t("status.clipboard_empty")
+                    }
+                    status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                }
+                if DesktopActions.lang_requested {
+                    DesktopActions.lang_requested = false
+                    i18n.toggle_language()
+                    wallet.metadata.language = i18n.get_language()
+                    wallet.is_dirty = true
+                    menu_bar = DesktopUIBuilder.build_menu_bar(i18n, alt_mode)
+                    status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                    wm.update_all_texts(i18n)
+                }
+                if DesktopActions.switch_language_requested {
+                    DesktopActions.switch_language_requested = false
+                    i18n.set_language(DesktopActions.switch_language_code)
+                    wallet.metadata.language = i18n.get_language()
+                    wallet.is_dirty = true
+                    menu_bar = DesktopUIBuilder.build_menu_bar(i18n, alt_mode)
+                    status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                    wm.update_all_texts(i18n)
+                }
+                if DesktopActions.accounts_changed {
+                    var acc_found : bool = false
+                    var i_a : int32 = 0
+                    while i_a < wallet.accounts.len() {
+                        if wallet.accounts[i_a].id == DesktopActions.selected_account_id {
+                            DesktopActions.selected_account_name = wallet.accounts[i_a].name
+                            DesktopActions.selected_account_currency = wallet.accounts[i_a].currency
+                            acc_found = true
+                            break
+                        }
+                        i_a = i_a + 1
+                    }
+                    if not acc_found and wallet.accounts.len() > 0 {
+                        DesktopActions.selected_account_id = wallet.accounts[0].id
+                        DesktopActions.selected_account_name = wallet.accounts[0].name
+                        DesktopActions.selected_account_currency = wallet.accounts[0].currency
+                    }
+                    wm.w_rep.load_from_wallet(wallet)
+                    status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                    wm.update_welcome_text()
+                }
+                if DesktopActions.categories_changed {
+                    DesktopActions.categories_changed = false
+                    wm.w_bgt.load_from_wallet(wallet)
+                    wm.w_rep.load_from_wallet(wallet)
+                    wm.update_welcome_text()
+                }
+                if DesktopActions.currencies_changed {
+                    wm.update_welcome_text()
+                }
+                if DesktopActions.transactions_changed {
+                    DesktopActions.transactions_changed = false
+                    wm.w_tx.load_from_wallet(wallet, DesktopActions.selected_account_id, i18n)
+                    wm.w_acc.load_from_wallet(wallet)
+                    wm.w_bgt.load_from_wallet(wallet)
+                    wm.w_rep.load_from_wallet(wallet)
+                    status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                    wm.update_welcome_text()
+                }
+                if DesktopActions.scheduled_changed {
+                    DesktopActions.scheduled_changed = false
+                    wm.w_sch.load_from_wallet(wallet)
+                    wm.w_tx.load_from_wallet(wallet, DesktopActions.selected_account_id, i18n)
+                    wm.w_acc.load_from_wallet(wallet)
+                    wm.w_bgt.load_from_wallet(wallet)
+                    wm.w_rep.load_from_wallet(wallet)
+                    status_line = DesktopUIBuilder.build_status_line(i18n, DesktopActions.selected_account_name, DesktopActions.selected_account_currency, wallet.count_due_scheduled_transactions("2026-10-13"))
+                    wm.update_welcome_text()
+                }
+                if DesktopActions.budgets_changed {
+                    DesktopActions.budgets_changed = false
+                    wm.w_bgt.load_from_wallet(wallet)
+                    wm.update_welcome_text()
+                }
+            }
+        } finally {
+            terminal.exit_fullscreen()
+        }
+    } else {
+        render_screen(menu_bar, desk, status_line, terminal)
+    }
+
+    return 0
+}
