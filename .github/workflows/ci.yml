@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 Koloq contributors
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# The samples, built and tested with a published release of koloq-lang/koloq: the latest
+# one, pre-releases included, or the one a manual run names. Each week too, so that a new
+# release that breaks a sample shows without a commit here.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Koloq release to use (a tag, b<N>); empty: the latest"
+        type: string
+        default: ""
+  schedule:
+    - cron: "37 4 * * 1"     # every Monday, 04:37 UTC
+permissions:
+  contents: read
+jobs:
+  samples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Koloq
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          # Not `gh release view` with no tag: GitHub's "latest" leaves pre-releases out.
+          if [ -z "$RELEASE" ]; then
+            RELEASE="$(gh release list -R koloq-lang/koloq --exclude-drafts --limit 100 --json tagName \
+              --jq '[.[].tagName | select(test("^b[0-9]+$")) | ltrimstr("b") | tonumber] | "b\(max)"')"
+          fi
+          [[ "$RELEASE" =~ ^b[0-9]+$ ]] || { echo "not a release tag (b<N>): $RELEASE"; exit 1; }
+          echo "Koloq release $RELEASE" | tee -a "$GITHUB_STEP_SUMMARY"
+          dl="$RUNNER_TEMP/koloq-download"
+          dir="$RUNNER_TEMP/koloq"
+          mkdir -p "$dl" "$dir"
+          # `koloq-[0-9]*`: not the koloq-runtime archive.
+          gh release download "$RELEASE" -R koloq-lang/koloq -D "$dl" \
+            -p 'koloq-[0-9]*-linux-x86_64.tar.gz' -p SHA256SUMS
+          archive="$(cd "$dl" && ls koloq-[0-9]*-linux-x86_64.tar.gz)"
+          (cd "$dl" && grep -F "  $archive" SHA256SUMS | sha256sum -c -)
+          tar -xzf "$dl/$archive" -C "$dir" --strip-components=1
+          echo "$dir/bin" >>"$GITHUB_PATH"
+          "$dir/bin/koloq" --version
+      - name: koloq build
+        run: koloq build --locked
+      # `koloq test` takes one member at a time: every member of koloq.toml, all of them
+      # even when one fails.
+      - name: koloq test
+        run: |
+          set -euo pipefail
+          members="$(python3 -c 'import tomllib; print(*tomllib.load(open("koloq.toml", "rb"))["workspace"]["members"], sep="\n")')"
+          failed=()
+          for member in $members; do
+            flags=(--locked)
+            # Money has no test program yet.
+            [ "$member" != Money ] || flags+=(--allow-no-tests)
+            echo "::group::koloq test: $member"
+            koloq test -C "$member" "${flags[@]}" || failed+=("$member")
+            echo "::endgroup::"
+          done
+          [ ${#failed[@]} -eq 0 ] || { echo "::error::tests failed: ${failed[*]}"; exit 1; }
