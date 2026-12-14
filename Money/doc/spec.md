@@ -512,7 +512,7 @@ Money/
 
 ## 10. Verification Checklist
 
-1. **Compilation Validation:** Compile using `kqc src/money/ -kqx bin/money.kqx` without warnings or syntax errors.
+1. **Compilation Validation:** Compile using `koloq compile src/money/ --kqx bin/money.kqx` without warnings or syntax errors.
 2. **Reconciliation Check:** Toggle transactions in the account view using Spacebar; verify that `Reconciled Balance` and `Pending` update immediately in the header metrics.
 3. **Scheduled Transactions Recurrence Check:** Verify that planned operations calculate correct next due dates (monthly, quarterly, annual, custom $X$ months) and can be posted to the account ledger seamlessly.
 4. **Single-File Round-Trip Testing:** Save document to disk, reload, verify byte/JSON integrity of all accounts, transactions, scheduled transactions, and balances.
